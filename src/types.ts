@@ -48,7 +48,7 @@ export interface GeniProfile {
   suffix?: string;
   title?: string;
   display_name?: string;
-  nicknames?: string[];
+  nicknames?: string[] | string;
   gender?: "male" | "female" | "unknown";
   is_alive?: boolean;
   public?: boolean;
@@ -147,7 +147,7 @@ export interface GeniUnionNode {
 }
 
 export interface GeniImmediateFamily {
-  focus: GeniFamilyNode;
+  focus?: GeniFamilyNode;
   nodes: Record<string, GeniFamilyNode | GeniUnionNode>;
   edges?: Record<string, GeniFamilyEdge>;
 }

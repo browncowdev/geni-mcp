@@ -19,6 +19,7 @@ import type {
   GeniSearchResult,
   GeniMergeCandidate,
   GeniRelationshipPathResponse,
+  RelationshipType,
 } from "./types.js";
 
 // ── Zod schemas ──────────────────────────────────────────────────────────────
@@ -211,21 +212,25 @@ function formatLocation(l?: GeniLocation): string {
   );
 }
 
+/** Push a "Label: a, b" line, tolerating Geni returning a list as a plain string. */
+function pushList(
+  lines: string[],
+  label: string,
+  value?: string[] | string
+): void {
+  const text = Array.isArray(value) ? value.join(", ") : value;
+  if (typeof text === "string" && text) lines.push(`${label}: ${text}`);
+}
+
 function formatEvent(e?: GeniEvent, label?: string): string {
   if (!e) return "";
-  const date = formatDate(e.date);
-  const loc = formatLocation(e.location);
-  let base = "";
-  if (date !== "unknown" && loc !== "unknown") {
-    base = `${date} in ${loc}`;
-  } else if (date !== "unknown") {
-    base = date;
-  } else if (loc !== "unknown") {
-    base = loc;
-  }
-  if (e.description) {
-    base = base ? `${base} (${e.description})` : e.description;
-  }
+  const when = [formatDate(e.date), formatLocation(e.location)]
+    .filter((part) => part !== "unknown")
+    .join(" in ");
+  const base =
+    when && e.description
+      ? `${when} (${e.description})`
+      : when || e.description || "";
   return label && base ? `${label}: ${base}` : base;
 }
 
@@ -624,7 +629,7 @@ export const tools: ToolDefinition[] = [
         divorce,
       } = input as {
         profile_id: string;
-        relationship: "parent" | "child" | "sibling" | "spouse";
+        relationship: RelationshipType;
         new_person: z.infer<typeof NewPersonSchema>;
         relationship_modifier?: "adopt" | "foster";
         marriage?: z.infer<typeof GeniEventSchema>;
@@ -849,17 +854,11 @@ export function formatProfile(p: GeniProfile): string {
   if (p.gender) lines.push(`Gender: ${p.gender}`);
   if (p.maiden_name) lines.push(`Maiden name: ${p.maiden_name}`);
   if (p.suffix) lines.push(`Suffix: ${p.suffix}`);
-  if (Array.isArray(p.nicknames) && p.nicknames.length) {
-    lines.push(`Nicknames: ${p.nicknames.join(", ")}`);
-  } else if (typeof p.nicknames === "string" && p.nicknames) {
-    lines.push(`Nicknames: ${p.nicknames}`);
-  }
+  pushList(lines, "Nicknames", p.nicknames);
   if (p.is_alive !== undefined) lines.push(`Living: ${p.is_alive ? "yes" : "no"}`);
   if (p.public !== undefined) lines.push(`Public: ${p.public ? "yes" : "no"}`);
   if (p.occupation) lines.push(`Occupation: ${p.occupation}`);
-  if (Array.isArray(p.nationalities) && p.nationalities.length) {
-    lines.push(`Nationalities: ${p.nationalities.join(", ")}`);
-  }
+  pushList(lines, "Nationalities", p.nationalities);
 
   const birth = formatEvent(p.birth);
   if (birth) lines.push(`Born: ${birth}`);
@@ -877,20 +876,15 @@ export function formatProfile(p: GeniProfile): string {
   const residence = formatLocation(p.current_residence);
   if (residence !== "unknown") lines.push(`Residence: ${residence}`);
 
-  if (Array.isArray(p.unions) && p.unions.length) {
-    lines.push(`Family units: ${p.unions.join(", ")}`);
-  }
+  pushList(lines, "Family units", p.unions);
   if (p.big_tree) lines.push(`Big Tree: yes`);
   if (p.master_profile) lines.push(`Master Profile: yes`);
   if (p.claimed) lines.push(`Claimed: yes`);
   if (p.locked) lines.push(`Locked (curator): yes`);
   if (p.merge_pending) lines.push(`Merge pending: yes`);
   if (p.merged_into) lines.push(`Merged into: ${p.merged_into}`);
-  if (Array.isArray(p.managers) && p.managers.length) {
-    lines.push(`Managers: ${p.managers.join(", ")}`);
-  } else if (p.manager) {
-    lines.push(`Manager: ${p.manager.name} [${p.manager.id}]`);
-  }
+  if (p.managers?.length) pushList(lines, "Managers", p.managers);
+  else if (p.manager) lines.push(`Manager: ${p.manager.name} [${p.manager.id}]`);
   if (p.profile_url) lines.push(`Profile URL: ${p.profile_url}`);
   else if (p.url) lines.push(`URL: ${p.url}`);
   if (p.created_at) lines.push(`Created: ${p.created_at}`);
@@ -909,14 +903,10 @@ function formatUnion(union: GeniUnion): string {
     `Union: ${union.id}`,
     `Status: ${union.status ?? "unknown"}`,
   ];
-  if (union.partners?.length)
-    lines.push(`Partners: ${union.partners.join(", ")}`);
-  if (union.children?.length)
-    lines.push(`Children: ${union.children.join(", ")}`);
-  if (union.adopted_children?.length)
-    lines.push(`Adopted children: ${union.adopted_children.join(", ")}`);
-  if (union.foster_children?.length)
-    lines.push(`Foster children: ${union.foster_children.join(", ")}`);
+  pushList(lines, "Partners", union.partners);
+  pushList(lines, "Children", union.children);
+  pushList(lines, "Adopted children", union.adopted_children);
+  pushList(lines, "Foster children", union.foster_children);
   if (union.marriage) lines.push(formatEvent(union.marriage, "Marriage"));
   if (union.divorce) lines.push(formatEvent(union.divorce, "Divorce"));
   return lines.filter(Boolean).join("\n");
@@ -943,12 +933,11 @@ function isUnionNode(
  *   - Other union sharing a parent   -> its children (not full siblings) are half-siblings
  */
 export function formatImmediateFamily(family: GeniImmediateFamily): string {
-  const focusId = family.focus?.id;
-  if (!focusId) {
-    return "No immediate family data returned by Geni.";
-  }
+  const { focus } = family;
+  if (!focus?.id) return "No immediate family data returned by Geni.";
+  const focusId = focus.id;
   const lines: string[] = [
-    `Immediate family of: ${family.focus.display_name ?? family.focus.name ?? focusId}`,
+    `Immediate family of: ${focus.display_name ?? focus.name ?? focusId}`,
     "",
   ];
 
@@ -1118,12 +1107,11 @@ export function formatImmediateFamily(family: GeniImmediateFamily): string {
  * Format Geni's `/ancestors` `{ focus, nodes }` graph grouped by generation.
  */
 export function formatAncestors(graph: GeniImmediateFamily): string {
-  const focusId = graph.focus?.id;
-  if (!focusId) {
-    return "No ancestor data returned by Geni.";
-  }
+  const { focus } = graph;
+  if (!focus?.id) return "No ancestor data returned by Geni.";
+  const focusId = focus.id;
   const lines: string[] = [
-    `Ancestors of: ${graph.focus.display_name ?? graph.focus.name ?? focusId} [${focusId}]`,
+    `Ancestors of: ${focus.display_name ?? focus.name ?? focusId} [${focusId}]`,
     "",
   ];
 

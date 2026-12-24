@@ -56,7 +56,7 @@ function resolveCallbackEndpoint(redirectUri: string): {
 
   return {
     port,
-    callbackPath: parsed.pathname || "/oauth/callback",
+    callbackPath: parsed.pathname,
   };
 }
 

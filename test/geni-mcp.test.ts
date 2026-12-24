@@ -75,7 +75,7 @@ describe("formatDate and formatProfile", () => {
   });
 
   it("handles missing focus in family/ancestor graphs without throwing", () => {
-    const empty = { focus: undefined, nodes: {} } as unknown as GeniImmediateFamily;
+    const empty: GeniImmediateFamily = { nodes: {} };
     assert.match(formatImmediateFamily(empty), /No immediate family data/);
     assert.match(formatAncestors(empty), /No ancestor data/);
   });
@@ -271,11 +271,14 @@ describe("TokenStore", () => {
 describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
   const originalFetch = globalThis.fetch;
   const origSandbox = process.env.GENI_SANDBOX;
+  const origMax429Retries = process.env.GENI_MAX_429_RETRIES;
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
     if (origSandbox === undefined) delete process.env.GENI_SANDBOX;
     else process.env.GENI_SANDBOX = origSandbox;
+    if (origMax429Retries === undefined) delete process.env.GENI_MAX_429_RETRIES;
+    else process.env.GENI_MAX_429_RETRIES = origMax429Retries;
   });
 
   it("validates and normalizes entity IDs", () => {
@@ -321,12 +324,7 @@ describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
       input: string | URL | Request,
       init?: RequestInit
     ) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-          ? input.toString()
-          : input.url;
+      const url = new Request(input).url;
       seen.push({
         method: init?.method ?? "GET",
         url,
@@ -386,12 +384,7 @@ describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
       input: string | URL | Request,
       init?: RequestInit
     ) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-          ? input.toString()
-          : input.url;
+      const url = new Request(input).url;
       const headers = new Headers(init?.headers);
       calls.push({ url, auth: headers.get("authorization") });
 
@@ -443,49 +436,38 @@ describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
 
   it("preserves full 429 retry budget after a 401 refresh", async () => {
     delete process.env.GENI_SANDBOX;
-    const origMax = process.env.GENI_MAX_429_RETRIES;
     process.env.GENI_MAX_429_RETRIES = "1";
-    try {
-      const store = new EnvTokenStore();
-      store.setTokens("stale-token", "refresh-1");
-      let apiAttempts = 0;
+    const store = new EnvTokenStore();
+    store.setTokens("stale-token", "refresh-1");
+    let apiAttempts = 0;
 
-      globalThis.fetch = (async (input: string | URL | Request) => {
-        const url =
-          typeof input === "string"
-            ? input
-            : input instanceof URL
-            ? input.toString()
-            : input.url;
-        if (url.includes("/oauth/token")) {
-          return new Response(
-            JSON.stringify({ access_token: "fresh-token", token_type: "Bearer" }),
-            { status: 200 }
-          );
-        }
-        apiAttempts++;
-        if (apiAttempts === 1) return new Response("unauthorized", { status: 401 });
-        if (apiAttempts === 2) {
-          return new Response("rate limited", {
-            status: 429,
-            headers: { "Retry-After": "0" },
-          });
-        }
-        return new Response(JSON.stringify({ id: "profile-7" }), { status: 200 });
-      }) as typeof fetch;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new Request(input).url;
+      if (url.includes("/oauth/token")) {
+        return new Response(
+          JSON.stringify({ access_token: "fresh-token", token_type: "Bearer" }),
+          { status: 200 }
+        );
+      }
+      apiAttempts++;
+      if (apiAttempts === 1) return new Response("unauthorized", { status: 401 });
+      if (apiAttempts === 2) {
+        return new Response("rate limited", {
+          status: 429,
+          headers: { "Retry-After": "0" },
+        });
+      }
+      return new Response(JSON.stringify({ id: "profile-7" }), { status: 200 });
+    }) as typeof fetch;
 
-      const client = new GeniClient(store, {
-        clientId: "cid",
-        clientSecret: "csec",
-        redirectUri: "http://localhost:3000/oauth/callback",
-      });
-      const profile = await client.getMyProfile();
-      assert.equal(profile.id, "profile-7");
-      assert.equal(apiAttempts, 3);
-    } finally {
-      if (origMax === undefined) delete process.env.GENI_MAX_429_RETRIES;
-      else process.env.GENI_MAX_429_RETRIES = origMax;
-    }
+    const client = new GeniClient(store, {
+      clientId: "cid",
+      clientSecret: "csec",
+      redirectUri: "http://localhost:3000/oauth/callback",
+    });
+    const profile = await client.getMyProfile();
+    assert.equal(profile.id, "profile-7");
+    assert.equal(apiAttempts, 3);
   });
 });
 

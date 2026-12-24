@@ -113,7 +113,7 @@ export class GeniOAuthProvider implements OAuthServerProvider {
           // Firestore, so unauthenticated requests with random UUIDs cannot
           // accumulate unbounded documents in mcp_clients.
           console.warn("Unknown client_id, returning ephemeral stub client");
-          const stub: OAuthClientInformationFull = {
+          return {
             client_id: clientId,
             client_id_issued_at: Math.floor(Date.now() / 1000),
             redirect_uris: [...AUTO_REGISTER_REDIRECT_URIS],
@@ -121,7 +121,6 @@ export class GeniOAuthProvider implements OAuthServerProvider {
             grant_types: ["authorization_code", "refresh_token"],
             response_types: ["code"],
           };
-          return stub;
         } catch (err) {
           console.error("Firestore getClient error:", err);
           throw err;
@@ -292,7 +291,7 @@ export class GeniOAuthProvider implements OAuthServerProvider {
     geniState: string | undefined,
     res: Response
   ): Promise<void> {
-    setHtmlSecurityHeaders(res);
+    res.set(HTML_SECURITY_HEADERS);
     if (error) {
       res
         .status(400)
@@ -361,8 +360,4 @@ export class GeniOAuthProvider implements OAuthServerProvider {
     if (pending.state) redirectUrl.searchParams.set("state", pending.state);
     res.redirect(redirectUrl.toString());
   }
-}
-
-function setHtmlSecurityHeaders(res: Response): void {
-  res.set(HTML_SECURITY_HEADERS);
 }
