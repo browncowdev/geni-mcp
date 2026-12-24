@@ -221,4 +221,4 @@ npm test            # Run unit & MCP integration tests
 
 ## License
 
-MIT
+[MIT](LICENSE)
