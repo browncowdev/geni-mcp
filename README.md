@@ -47,7 +47,7 @@ npm run build
 
 1. Go to [geni.com/platform/developer/apps](https://www.geni.com/platform/developer/apps)
 2. Create a new app
-3. Set the **Redirect URI** to:
+3. Set the **Callback URL** to exactly the value of `GENI_REDIRECT_URI`:
    - **Local use:** `http://localhost:3000/oauth/callback`
    - **GCP Functions:** `https://YOUR_FUNCTION_URL/oauth/callback`
 4. Note your **App ID** (client ID) and **App Secret**
@@ -70,6 +70,12 @@ export GENI_TOKEN_FILE="$HOME/.geni-mcp/tokens.json"
 # Optional — target https://sandbox.geni.com for testing writes safely:
 # export GENI_SANDBOX=true
 ```
+
+Instead of exporting these, you can put them in `~/.geni-mcp/.env` (`chmod 600`) as `KEY=value` lines. `npm run auth` loads that file automatically; for the server, use `node --env-file="$HOME/.geni-mcp/.env" dist/index.js`.
+
+Geni limits unapproved apps to 1 request per 10 seconds. Until yours is approved, set `GENI_RATE_LIMIT_MAX_REQUESTS=1` and `GENI_RATE_LIMIT_WINDOW_MS=10500`.
+
+> Geni's firewall blocks authorization links containing a `localhost` address, so for local use the link omits `redirect_uri` and Geni falls back to the Callback URL registered in your app settings.
 
 Tokens obtained through `exchange_code` (or `npm run auth`) and refreshed access tokens are persisted to `GENI_TOKEN_FILE` (mode `0600`), so authorization survives restarts. Expired access tokens are refreshed automatically on the first `401` response.
 

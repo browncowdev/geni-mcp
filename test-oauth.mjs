@@ -33,7 +33,7 @@ async function testOAuthTools() {
     const authUrl = buildAuthorizationUrl(oauthConfig);
     console.log(`  ✓ Auth URL generated (length: ${authUrl.length})`);
     console.log(`  ✓ Contains client_id: ${authUrl.includes('client_id=') ? "YES" : "NO"}`);
-    console.log(`  ✓ Contains redirect_uri: ${authUrl.includes('redirect_uri=') ? "YES" : "NO"}`);
+    console.log(`  ✓ Omits loopback redirect_uri: ${authUrl.includes('redirect_uri=') ? "NO" : "YES"}`);
     console.log(`  ✓ Contains response_type: ${authUrl.includes('response_type=code') ? "YES" : "NO"}`);
     console.log(`  ✓ Contains scope: ${authUrl.includes('scope=') ? "YES" : "NO"}`);
     console.log(`  Sample: ${authUrl.substring(0, 80)}...`);

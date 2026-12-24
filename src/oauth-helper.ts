@@ -74,6 +74,10 @@ async function main() {
     `2. Waiting for callback on http://127.0.0.1:${port}${callbackPath} ...\n`
   );
 
+  console.log(
+    `   The app's Callback URL on Geni must be: ${config.redirectUri}\n`
+  );
+
   await new Promise<void>((resolve, reject) => {
     const server = createServer(async (req, res) => {
       const url = new URL(req.url ?? "/", `http://localhost:${port}`);

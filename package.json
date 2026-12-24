@@ -8,7 +8,7 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "auth": "tsx src/oauth-helper.ts",
+    "auth": "tsx --env-file-if-exists=$HOME/.geni-mcp/.env src/oauth-helper.ts",
     "lint": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts"
   },

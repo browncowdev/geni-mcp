@@ -14,6 +14,7 @@ import {
 } from "../src/tools.js";
 import {
   EnvTokenStore,
+  buildAuthorizationUrl,
   FileTokenStore,
   createTokenStore,
   getGeniOrigin,
@@ -609,5 +610,26 @@ describe("MCP server tool exposure and validation", () => {
 
     await client.close();
     await server.close();
+  });
+});
+
+describe("buildAuthorizationUrl", () => {
+  const build = (redirectUri: string) =>
+    new URL(
+      buildAuthorizationUrl({ clientId: "cid", clientSecret: "s", redirectUri }, "st")
+    ).searchParams;
+
+  it("omits loopback redirect URIs, which Geni's firewall blocks", () => {
+    for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+      const params = build(`http://${host}:3000/oauth/callback`);
+      assert.equal(params.has("redirect_uri"), false);
+      assert.equal(params.get("client_id"), "cid");
+      assert.equal(params.get("state"), "st");
+    }
+  });
+
+  it("keeps public redirect URIs", () => {
+    const uri = "https://localhost.example.com/oauth/callback";
+    assert.equal(build(uri).get("redirect_uri"), uri);
   });
 });

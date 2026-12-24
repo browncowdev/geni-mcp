@@ -201,6 +201,13 @@ export function getOAuthConfig(): OAuthConfig {
 /** Default OAuth scopes requested. Override via GENI_SCOPES env var (space-separated). */
 export const DEFAULT_SCOPES = "basic offline";
 
+function isLoopbackUrl(url: string): boolean {
+  return (
+    URL.canParse(url) &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname)
+  );
+}
+
 /**
  * Build the URL to redirect the user to for authorization.
  * Default scopes: basic (profile read), offline (refresh token).
@@ -213,10 +220,14 @@ export function buildAuthorizationUrl(
 ): string {
   const params = new URLSearchParams({
     client_id: config.clientId,
-    redirect_uri: config.redirectUri,
     response_type: "code",
     scope: scopes,
   });
+  // Geni's firewall answers 403 to any authorize URL containing a loopback
+  // redirect_uri. Omitting it makes Geni use the app's registered Callback URL.
+  if (!isLoopbackUrl(config.redirectUri)) {
+    params.set("redirect_uri", config.redirectUri);
+  }
   if (state) params.set("state", state);
   return `${getGeniAuthUrl()}?${params.toString()}`;
 }
