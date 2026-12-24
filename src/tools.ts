@@ -23,6 +23,9 @@ import type {
 } from "./types.js";
 
 // ── Zod schemas ──────────────────────────────────────────────────────────────
+//
+// All objects are strict: a misspelled or unsupported field must fail loudly
+// rather than be dropped while the tool reports success.
 
 // Tools that run the manual OAuth flow and write into the token store. They
 // only make sense for the single-user stdio server, never over HTTP.
@@ -55,7 +58,7 @@ const unionIdSchema = () =>
     );
 
 const GeniDateSchema = z
-  .object({
+  .strictObject({
     year: z.number().int().min(1).max(9999).optional().describe("4-digit year"),
     month: z.number().int().min(1).max(12).optional().describe("Month (1-12)"),
     day: z.number().int().min(1).max(31).optional().describe("Day of month"),
@@ -105,7 +108,7 @@ const GeniDateSchema = z
     }
   );
 
-const GeniLocationSchema = z.object({
+const GeniLocationSchema = z.strictObject({
   place_name: shortText()
     .optional()
     .describe("Specific place name (e.g. hospital, cemetery, parish, or full place string)"),
@@ -118,13 +121,13 @@ const GeniLocationSchema = z.object({
   street_address3: shortText().optional().describe("Street address line 3"),
 });
 
-const GeniEventSchema = z.object({
+const GeniEventSchema = z.strictObject({
   date: GeniDateSchema.optional(),
   location: GeniLocationSchema.optional(),
   description: shortText().optional().describe("Optional event description"),
 });
 
-const ProfileUpdateSchema = z.object({
+const ProfileUpdateSchema = z.strictObject({
   first_name: shortText().optional().describe("First name"),
   middle_name: shortText().optional().describe("Middle name"),
   last_name: shortText().optional().describe("Last (family) name"),
@@ -264,7 +267,7 @@ export const tools: ToolDefinition[] = [
       "Get the Geni OAuth authorization URL. The user must visit this URL in a browser to grant access. " +
       "After granting access, Geni redirects to the callback URL with a 'code' parameter. " +
       "Pass that code to 'exchange_code' to complete authentication.",
-    inputSchema: z.object({}),
+    inputSchema: z.strictObject({}),
     async handler(_input, { oauthConfig }) {
       if (!oauthConfig) return { content: [{ type: "text" as const, text: "OAuth is managed externally — no client credentials configured on this server." }], isError: true };
       const url = buildAuthorizationUrl(oauthConfig);
@@ -281,7 +284,7 @@ export const tools: ToolDefinition[] = [
     description:
       "Exchange an OAuth authorization code for access tokens. " +
       "Run this after visiting the URL from 'get_authorization_url' and copying the code parameter.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       code: z
         .string()
         .min(1)
@@ -317,7 +320,7 @@ export const tools: ToolDefinition[] = [
   {
     name: "get_my_profile",
     description: "Get the profile of the currently authenticated Geni user.",
-    inputSchema: z.object({}),
+    inputSchema: z.strictObject({}),
     async handler(_input, { client }) {
       const profile = await client.getMyProfile();
       return ok(formatProfile(profile));
@@ -329,7 +332,7 @@ export const tools: ToolDefinition[] = [
     description:
       "Get a Geni profile by ID. Accepts formats: 'profile-123456789', '123456789', " +
       "or the Big Tree format 'G6000000012345678'.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID"),
     }),
     async handler(input, { client }) {
@@ -346,12 +349,9 @@ export const tools: ToolDefinition[] = [
     description:
       "Update fields on a Geni profile. You can only update profiles you manage. " +
       "Provide only the fields you want to change — unspecified fields are left untouched.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID to update"),
-      updates: ProfileUpdateSchema.refine(
-        (u) => Object.keys(u).length > 0,
-        { message: "Provide at least one field to update" }
-      ).describe("Fields to update"),
+      updates: ProfileUpdateSchema.describe("Fields to update"),
     }),
     async handler(input, { client }) {
       const { profile_id, updates } = input as {
@@ -382,7 +382,7 @@ export const tools: ToolDefinition[] = [
       "Permanently delete a Geni profile you manage. " +
       "⚠️ Cannot be undone — verify the profile with get_profile and get_immediate_family first. " +
       "Geni rejects deletion if the profile is claimed by a user or if deleting it would disconnect/orphan other relatives (remove dependent leaf profiles first).",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID to delete"),
     }),
     async handler(input, { client }) {
@@ -399,7 +399,7 @@ export const tools: ToolDefinition[] = [
     description:
       "List profiles managed by the authenticated user (paginated, up to 50 per page). " +
       "Useful for auditing or systematically updating people in your tree.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       page: z
         .number()
         .int()
@@ -444,7 +444,7 @@ export const tools: ToolDefinition[] = [
     name: "get_immediate_family",
     description:
       "Get the immediate family of a profile (parents, spouses/ex-spouses, siblings, half-siblings, children) along with their union IDs.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID"),
     }),
     async handler(input, { client }) {
@@ -458,7 +458,7 @@ export const tools: ToolDefinition[] = [
     name: "get_ancestors",
     description:
       "Get multi-generation ancestors of a profile (parents, grandparents, great-grandparents, etc.) in one call.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID"),
       generations: z
         .number()
@@ -483,7 +483,7 @@ export const tools: ToolDefinition[] = [
     description:
       "Find the relationship path between two profiles. " +
       "Geni may return an in-progress state while searching large trees.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       source_profile_id: profileIdSchema().describe(
         "Starting profile ID (e.g. 'profile-123456' or '123456')"
       ),
@@ -510,7 +510,7 @@ export const tools: ToolDefinition[] = [
     name: "get_union",
     description:
       "Get a Geni union (family unit: couple + their children, marriage/divorce dates) by union ID.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       union_id: unionIdSchema().describe("Geni union ID (e.g. 'union-123456')"),
     }),
     async handler(input, { client }) {
@@ -525,21 +525,11 @@ export const tools: ToolDefinition[] = [
     description:
       "Update marriage and/or divorce date and place on a Geni union. " +
       "Get the union ID from get_immediate_family or get_profile.",
-    inputSchema: z
-      .object({
-        union_id: unionIdSchema().describe(
-          "Geni union ID (e.g. 'union-123456')"
-        ),
-        marriage: GeniEventSchema.optional().describe(
-          "Marriage date and location"
-        ),
-        divorce: GeniEventSchema.optional().describe(
-          "Divorce date and location"
-        ),
-      })
-      .refine((v) => v.marriage !== undefined || v.divorce !== undefined, {
-        message: "Provide at least one of 'marriage' or 'divorce'",
-      }),
+    inputSchema: z.strictObject({
+      union_id: unionIdSchema().describe("Geni union ID (e.g. 'union-123456')"),
+      marriage: GeniEventSchema.optional().describe("Marriage date and location"),
+      divorce: GeniEventSchema.optional().describe("Divorce date and location"),
+    }),
     async handler(input, { client }) {
       const { union_id, marriage, divorce } = input as {
         union_id: string;
@@ -559,7 +549,7 @@ export const tools: ToolDefinition[] = [
     description:
       "Add a new child or partner directly to an existing Geni union (e.g. 'union-123456'). " +
       "Use this instead of add_relation when adding a child to a specific couple (especially if a parent has multiple marriages/unions) or adding the second parent to an existing single-parent union.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       union_id: unionIdSchema().describe("Existing Geni union ID (e.g. 'union-123456')"),
       role: z
         .enum(["child", "partner"])
@@ -600,7 +590,7 @@ export const tools: ToolDefinition[] = [
       "Creates the new profile and links it in one step. " +
       "Note: If adding a child to a couple that already has a union (or a parent with multiple spouses), prefer add_to_union with the union_id so the child links to both parents cleanly. " +
       "For a half-sibling, add a child to the shared parent's other union with add_to_union (or add_relation 'child' on the shared parent).",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe(
         "The existing profile to add the relation to"
       ),
@@ -653,7 +643,7 @@ export const tools: ToolDefinition[] = [
     name: "get_profile_documents",
     description:
       "List documents and source records (certificates, census scans, notes) tagged with a Geni profile.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID"),
       page: z
         .number()
@@ -705,7 +695,7 @@ export const tools: ToolDefinition[] = [
     name: "search_profiles",
     description:
       "Search Geni profiles by name with optional birth/death year and location filters.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       name: z
         .string()
         .min(1)
@@ -779,7 +769,7 @@ export const tools: ToolDefinition[] = [
     description:
       "Get a list of potential duplicate profiles (merge candidates) for a given profile. " +
       "Review these before using merge_profiles.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       profile_id: profileIdSchema().describe("Geni profile ID to find duplicates for"),
     }),
     async handler(input, { client }) {
@@ -809,7 +799,7 @@ export const tools: ToolDefinition[] = [
       "Merge two Geni profiles. The base profile survives and absorbs data from the duplicate. " +
       "⚠️ This action cannot be easily undone — verify both profiles first with get_profile. " +
       "Requires the 'collaborate' OAuth scope.",
-    inputSchema: z.object({
+    inputSchema: z.strictObject({
       base_profile_id: profileIdSchema().describe(
         "The profile to keep (base/surviving profile)"
       ),

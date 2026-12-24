@@ -267,11 +267,13 @@ export class GeniClient {
     updates: GeniProfileUpdatePayload
   ): Promise<GeniProfile> {
     const id = normalizeProfileId(profileId);
+    const payload = normalizeProfilePayload(updates);
+    assertNoEmptyUpdates(payload);
     return this.request<GeniProfile>(
       "POST",
       `/${id}/update`,
       { fields: PROFILE_FIELDS },
-      normalizeProfilePayload(updates)
+      payload
     );
   }
 
@@ -349,6 +351,7 @@ export class GeniClient {
     updates: GeniUnionUpdatePayload
   ): Promise<GeniUnion> {
     const id = normalizeUnionId(unionId);
+    assertNoEmptyUpdates(updates);
     return this.request<GeniUnion>("POST", `/${id}/update`, undefined, updates);
   }
 
@@ -613,6 +616,28 @@ function encodeFormBody(body: unknown): string {
   const params = new URLSearchParams();
   appendFormFields(params, "", body);
   return params.toString();
+}
+
+/**
+ * Reject updates containing empty objects or arrays (e.g. `{ birth: {} }`).
+ * Form encoding has no representation for them, so they would be silently
+ * dropped and the update reported as successful without changing anything.
+ */
+function assertNoEmptyUpdates(value: unknown, path = ""): void {
+  if (typeof value !== "object" || value === null) return;
+  const entries = Object.entries(value).filter(
+    ([, v]) => v !== undefined && v !== null
+  );
+  if (!entries.length) {
+    throw new Error(
+      path
+        ? `Nothing to update: '${path}' is empty. Provide a value or omit it.`
+        : "Nothing to update: provide at least one field."
+    );
+  }
+  for (const [k, v] of entries) {
+    assertNoEmptyUpdates(v, path ? `${path}.${k}` : k);
+  }
 }
 
 function appendFormFields(

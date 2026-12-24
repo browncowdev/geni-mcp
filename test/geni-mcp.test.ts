@@ -434,6 +434,35 @@ describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
     assert.ok(!apiCalls[1]?.url.includes("access_token="));
   });
 
+  it("rejects empty updates before sending anything to Geni", async () => {
+    const store = new EnvTokenStore();
+    store.setTokens("token");
+    const bodies: string[] = [];
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      bodies.push(String(init?.body));
+      return new Response(JSON.stringify({ id: "profile-1" }), { status: 200 });
+    }) as typeof fetch;
+    const client = new GeniClient(store, null);
+
+    await assert.rejects(client.updateProfile("1", {}), /at least one field/);
+    await assert.rejects(client.updateProfile("1", { birth: {} }), /'birth' is empty/);
+    await assert.rejects(
+      client.updateProfile("1", { first_name: "Ann", birth: { date: {} } }),
+      /'birth\.date' is empty/
+    );
+    await assert.rejects(
+      client.updateProfile("1", { nationalities: [] }),
+      /'nationalities' is empty/
+    );
+    await assert.rejects(client.updateUnion("1", {}), /at least one field/);
+    await assert.rejects(client.updateUnion("1", { marriage: {} }), /'marriage' is empty/);
+    assert.deepEqual(bodies, []);
+
+    // Falsy values and cleared text/nicknames are real changes and still go out.
+    await client.updateProfile("1", { is_alive: false, suffix: "", nicknames: [] });
+    assert.deepEqual(bodies, ["is_alive=false&suffix=&nicknames="]);
+  });
+
   it("preserves full 429 retry budget after a 401 refresh", async () => {
     delete process.env.GENI_SANDBOX;
     process.env.GENI_MAX_429_RETRIES = "1";
@@ -544,12 +573,30 @@ describe("MCP server tool exposure and validation", () => {
       arguments: { profile_id: "profile-1", updates: {} },
     });
     assert.equal(emptyUpdate.isError, true);
+    assert.match(JSON.stringify(emptyUpdate.content), /Nothing to update/);
+
+    // Unknown fields are rejected at every level, not silently dropped.
+    for (const [name, args, field] of [
+      ["update_profile", { profile_id: "profile-1", updates: { first_name: "Ann", birthday: "1900" } }, "birthday"],
+      ["update_profile", { profile_id: "profile-1", updates: { birth: { date: { yeer: 1900 } } } }, "yeer"],
+      ["create_profile", { first_name: "Ann", birthplace: "Berlin" }, "birthplace"],
+      ["update_union", { union_id: "union-1", marriage: { place: "Berlin" } }, "place"],
+      ["get_profile", { profile_id: "profile-1", extra: true }, "extra"],
+    ] as const) {
+      const res = await client.callTool({ name, arguments: args });
+      assert.equal(res.isError, true);
+      assert.match(
+        JSON.stringify(res.content),
+        new RegExp(`Invalid arguments.*Unrecognized key.*${field}`)
+      );
+    }
 
     const emptyUnionUpdate = await client.callTool({
       name: "update_union",
       arguments: { union_id: "union-1" },
     });
     assert.equal(emptyUnionUpdate.isError, true);
+    assert.match(JSON.stringify(emptyUnionUpdate.content), /Nothing to update/);
 
     const invalidDateRange = await client.callTool({
       name: "update_profile",
