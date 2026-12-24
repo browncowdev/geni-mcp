@@ -6,10 +6,15 @@
 //   2. Set GENI_CLIENT_ID and GENI_CLIENT_SECRET environment variables.
 //   3. Set GENI_REDIRECT_URI to your callback URL (e.g. http://localhost:3000/oauth/callback).
 //
-// The token is stored in GENI_ACCESS_TOKEN / GENI_REFRESH_TOKEN env vars.
-// For persistent deployments, override TokenStore with your own implementation
-// (e.g. Cloud Secret Manager, Firestore).
+// Tokens are persisted to a local JSON file (default ~/.geni-mcp/tokens.json,
+// override with GENI_TOKEN_FILE, set to "" to keep tokens in memory only) so
+// authorization survives restarts. GENI_ACCESS_TOKEN / GENI_REFRESH_TOKEN env
+// vars seed the store when no saved token file exists yet. For stateless/cloud
+// deployments, implement TokenStore directly.
 
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import type { GeniTokenResponse } from "./types.js";
 
 const GENI_AUTH_URL = "https://www.geni.com/oauth/authorize";
@@ -25,9 +30,11 @@ export interface TokenStore {
   getAccessToken(): string | undefined;
   getRefreshToken(): string | undefined;
   setTokens(access: string, refresh?: string, expiresIn?: number): void;
+  /** Forget the access token (e.g. after a 401) so the next call refreshes. */
+  invalidateAccessToken?(): void;
 }
 
-/** Default in-memory token store backed by environment variables on startup. */
+/** In-memory token store seeded from environment variables on startup. */
 export class EnvTokenStore implements TokenStore {
   private accessToken: string | undefined;
   private refreshToken: string | undefined;
@@ -52,11 +59,107 @@ export class EnvTokenStore implements TokenStore {
   setTokens(access: string, refresh?: string, expiresIn?: number): void {
     this.accessToken = access;
     if (refresh) this.refreshToken = refresh;
-    if (expiresIn !== undefined) {
-      // Subtract 60s buffer so we refresh before actual expiry
-      this.expiresAt = Date.now() + (expiresIn - 60) * 1000;
+    this.expiresAt =
+      expiresIn !== undefined ? Date.now() + (expiresIn - 60) * 1000 : undefined;
+  }
+
+  invalidateAccessToken(): void {
+    this.accessToken = undefined;
+    this.expiresAt = undefined;
+  }
+}
+
+interface StoredTokens {
+  access_token?: string;
+  refresh_token?: string;
+  expires_at?: number;
+}
+
+/**
+ * Token store persisted to a JSON file (mode 0600) so one authorization
+ * outlives process restarts. Seeds from env vars when no file exists yet.
+ */
+export class FileTokenStore implements TokenStore {
+  private accessToken: string | undefined;
+  private refreshToken: string | undefined;
+  private expiresAt: number | undefined;
+
+  constructor(private readonly filePath: string) {
+    this.accessToken = process.env.GENI_ACCESS_TOKEN;
+    this.refreshToken = process.env.GENI_REFRESH_TOKEN;
+    try {
+      const saved = JSON.parse(readFileSync(filePath, "utf8")) as StoredTokens;
+      if (typeof saved.access_token === "string") {
+        this.accessToken = saved.access_token;
+      } else if ("access_token" in saved && saved.access_token === undefined) {
+        this.accessToken = undefined;
+      }
+      if (typeof saved.refresh_token === "string") {
+        this.refreshToken = saved.refresh_token;
+      }
+      if (typeof saved.expires_at === "number") {
+        this.expiresAt = saved.expires_at;
+      }
+    } catch {
+      // No file yet or unreadable: fall back to the env seed.
     }
   }
+
+  getAccessToken(): string | undefined {
+    if (this.expiresAt !== undefined && Date.now() >= this.expiresAt) {
+      return undefined; // expired
+    }
+    return this.accessToken;
+  }
+
+  getRefreshToken(): string | undefined {
+    return this.refreshToken;
+  }
+
+  setTokens(access: string, refresh?: string, expiresIn?: number): void {
+    this.accessToken = access;
+    if (refresh) this.refreshToken = refresh;
+    this.expiresAt =
+      expiresIn !== undefined ? Date.now() + (expiresIn - 60) * 1000 : undefined;
+    this.save();
+  }
+
+  invalidateAccessToken(): void {
+    this.accessToken = undefined;
+    this.expiresAt = undefined;
+    this.save();
+  }
+
+  private save(): void {
+    const data: StoredTokens = {
+      ...(this.accessToken !== undefined && { access_token: this.accessToken }),
+      ...(this.refreshToken !== undefined && { refresh_token: this.refreshToken }),
+      ...(this.expiresAt !== undefined && { expires_at: this.expiresAt }),
+    };
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
+      writeFileSync(this.filePath, JSON.stringify(data, null, 2) + "\n", {
+        mode: 0o600,
+      });
+      chmodSync(this.filePath, 0o600);
+    } catch (err) {
+      console.error(`Could not save Geni tokens to ${this.filePath}:`, err);
+    }
+  }
+}
+
+/** Default token file location. */
+export const DEFAULT_TOKEN_FILE = join(homedir(), ".geni-mcp", "tokens.json");
+
+/**
+ * Pick the token store from the environment: a file store at GENI_TOKEN_FILE
+ * (default ~/.geni-mcp/tokens.json), or the in-memory store when
+ * GENI_TOKEN_FILE is explicitly set to "".
+ */
+export function createTokenStore(): TokenStore {
+  const file = process.env.GENI_TOKEN_FILE;
+  if (file === "") return new EnvTokenStore();
+  return new FileTokenStore(file ?? DEFAULT_TOKEN_FILE);
 }
 
 export function getOAuthConfig(): OAuthConfig {

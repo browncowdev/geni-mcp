@@ -1,0 +1,279 @@
+import { describe, it, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+
+import { formatImmediateFamily } from "../src/tools.js";
+import {
+  EnvTokenStore,
+  FileTokenStore,
+  createTokenStore,
+} from "../src/oauth.js";
+import {
+  GeniClient,
+  normalizeId,
+  formatGeniApiError,
+} from "../src/geni-client.js";
+import { createMcpServer } from "../src/server.js";
+import type { GeniImmediateFamily } from "../src/types.js";
+
+describe("formatImmediateFamily", () => {
+  it("derives parents, siblings, half-siblings, spouses, ex-spouses, and children from union edges", () => {
+    const family: GeniImmediateFamily = {
+      focus: { id: "profile-1", display_name: "Alice Smith" },
+      nodes: {
+        "profile-1": { id: "profile-1", display_name: "Alice Smith" },
+        "profile-2": {
+          id: "profile-2",
+          display_name: "Robert Smith",
+          birth: { date: { year: 1950 } },
+        },
+        "profile-3": {
+          id: "profile-3",
+          display_name: "Mary Jones",
+          birth: { date: { year: 1952 } },
+        },
+        "profile-4": { id: "profile-4", display_name: "Bob Smith" },
+        "profile-5": { id: "profile-5", display_name: "Carol Smith" },
+        "profile-6": { id: "profile-6", display_name: "David Lee" },
+        "profile-7": { id: "profile-7", display_name: "Eve Lee" },
+        "profile-8": { id: "profile-8", display_name: "Frank Lee" },
+        "profile-9": { id: "profile-9", display_name: "Grace Old" },
+        "union-10": {
+          id: "union-10",
+          status: "spouse",
+          edges: {
+            "profile-2": { rel: "partner" },
+            "profile-3": { rel: "partner" },
+            "profile-1": { rel: "child" },
+            "profile-4": { rel: "child" },
+          },
+        },
+        "union-11": {
+          id: "union-11",
+          status: "ex_spouse",
+          edges: {
+            "profile-2": { rel: "partner" },
+            "profile-5": { rel: "child" },
+          },
+        },
+        "union-12": {
+          id: "union-12",
+          status: "spouse",
+          edges: {
+            "profile-1": { rel: "partner" },
+            "profile-6": { rel: "partner" },
+            "profile-7": { rel: "child" },
+            "profile-8": { rel: "child", rel_modifier: "adopt" },
+          },
+        },
+        "union-13": {
+          id: "union-13",
+          status: "ex_spouse",
+          edges: {
+            "profile-1": { rel: "partner" },
+            "profile-9": { rel: "partner" },
+          },
+        },
+      },
+    };
+
+    const output = formatImmediateFamily(family);
+
+    assert.match(output, /Immediate family of: Alice Smith/);
+    assert.match(output, /\*\*Parents:\*\*\n  • Robert Smith \(b\. 1950\) \[profile-2\]\n  • Mary Jones \(b\. 1952\) \[profile-3\]/);
+    assert.match(output, /\*\*Spouse:\*\*\n  • David Lee \[profile-6\]/);
+    assert.match(output, /\*\*Ex-spouse:\*\*\n  • Grace Old \[profile-9\]/);
+    assert.match(output, /\*\*Sibling:\*\*\n  • Bob Smith \[profile-4\]/);
+    assert.match(output, /\*\*Half-sibling:\*\*\n  • Carol Smith \[profile-5\]/);
+    assert.match(output, /\*\*Children:\*\*\n  • Eve Lee \[profile-7\]\n  • Frank Lee \[profile-8\] \[adopt\]/);
+    assert.doesNotMatch(output, /union-/);
+    assert.doesNotMatch(output, /\*\*unknown:\*\*/);
+  });
+
+  it("handles empty immediate family gracefully", () => {
+    const family: GeniImmediateFamily = {
+      focus: { id: "profile-1", name: "Solo Person" },
+      nodes: { "profile-1": { id: "profile-1", name: "Solo Person" } },
+    };
+
+    const output = formatImmediateFamily(family);
+    assert.match(output, /No immediate family members found\./);
+  });
+});
+
+describe("TokenStore", () => {
+  let tmpDir: string;
+  const origEnv = { ...process.env };
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), "geni-mcp-test-"));
+    delete process.env.GENI_ACCESS_TOKEN;
+    delete process.env.GENI_REFRESH_TOKEN;
+    delete process.env.GENI_TOKEN_FILE;
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+    process.env = { ...origEnv };
+  });
+
+  it("persists tokens to disk with 0600 permissions and reloads them", () => {
+    const tokenPath = join(tmpDir, "nested", "tokens.json");
+    const store1 = new FileTokenStore(tokenPath);
+    store1.setTokens("acc-1", "ref-1", 3600);
+
+    const mode = statSync(tokenPath).mode & 0o777;
+    assert.equal(mode, 0o600);
+
+    const store2 = new FileTokenStore(tokenPath);
+    assert.equal(store2.getAccessToken(), "acc-1");
+    assert.equal(store2.getRefreshToken(), "ref-1");
+
+    store2.invalidateAccessToken();
+    assert.equal(store2.getAccessToken(), undefined);
+    assert.equal(store2.getRefreshToken(), "ref-1");
+
+    const store3 = new FileTokenStore(tokenPath);
+    assert.equal(store3.getAccessToken(), undefined);
+    assert.equal(store3.getRefreshToken(), "ref-1");
+  });
+
+  it("uses EnvTokenStore when GENI_TOKEN_FILE is empty string", () => {
+    process.env.GENI_TOKEN_FILE = "";
+    const store = createTokenStore();
+    assert.ok(store instanceof EnvTokenStore);
+  });
+});
+
+describe("GeniClient helpers and 401 refresh", () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it("validates and normalizes entity IDs", () => {
+    assert.equal(normalizeId("12345", "profile"), "profile-12345");
+    assert.equal(normalizeId("profile-12345", "profile"), "profile-12345");
+    assert.equal(normalizeId("G6000000012345678", "profile"), "profile-G6000000012345678");
+    assert.equal(normalizeId("union-999", "union"), "union-999");
+
+    assert.throws(() => normalizeId("123/../../user", "profile"), /Invalid profile ID/);
+    assert.throws(() => normalizeId("123?fields=all", "profile"), /Invalid profile ID/);
+    assert.throws(() => normalizeId("", "profile"), /Invalid profile ID/);
+  });
+
+  it("formats structured Geni API error objects without [object Object]", () => {
+    const msg = formatGeniApiError(
+      403,
+      JSON.stringify({ error: { type: "OAuthException", message: "Access denied" } })
+    );
+    assert.equal(msg, "Geni API error 403: OAuthException: Access denied");
+    assert.doesNotMatch(msg, /\[object Object\]/);
+  });
+
+  it("sends Bearer header and refreshes once on 401", async () => {
+    const store = new EnvTokenStore();
+    store.setTokens("stale-token", "refresh-token-1");
+
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      calls.push({ url, auth: headers.get("authorization") });
+
+      if (url.includes("/oauth/token")) {
+        return new Response(
+          JSON.stringify({
+            access_token: "fresh-token",
+            refresh_token: "refresh-token-2",
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
+      if (headers.get("authorization") === "Bearer stale-token") {
+        return new Response(
+          JSON.stringify({ error: { type: "OAuthException", message: "Invalid token" } }),
+          { status: 401 }
+        );
+      }
+
+      return new Response(JSON.stringify({ id: "profile-42", name: "Jane" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const client = new GeniClient(store, {
+      clientId: "cid",
+      clientSecret: "csec",
+      redirectUri: "http://localhost:3000/oauth/callback",
+    });
+
+    const profile = await client.getMyProfile();
+    assert.equal(profile.id, "profile-42");
+    assert.equal(store.getAccessToken(), "fresh-token");
+    assert.equal(store.getRefreshToken(), "refresh-token-2");
+
+    // Verify token was sent via Authorization header, never in query string
+    const apiCalls = calls.filter((c) => c.url.includes("/api/profile"));
+    assert.equal(apiCalls.length, 2);
+    assert.equal(apiCalls[0]?.auth, "Bearer stale-token");
+    assert.equal(apiCalls[1]?.auth, "Bearer fresh-token");
+    assert.ok(!apiCalls[0]?.url.includes("access_token="));
+    assert.ok(!apiCalls[1]?.url.includes("access_token="));
+  });
+});
+
+describe("MCP server tool exposure and validation", () => {
+  async function connectServer(includeLocalOAuthTools: boolean) {
+    const store = new EnvTokenStore();
+    store.setTokens("test-token");
+    const server = createMcpServer(store, null, { includeLocalOAuthTools });
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    return { server, client };
+  }
+
+  it("exposes local OAuth tools only when includeLocalOAuthTools is true", async () => {
+    const local = await connectServer(true);
+    const localTools = (await local.client.listTools()).tools.map((t) => t.name);
+    assert.ok(localTools.includes("get_authorization_url"));
+    assert.ok(localTools.includes("exchange_code"));
+    assert.equal(localTools.length, 13);
+    await local.client.close();
+    await local.server.close();
+
+    const remote = await connectServer(false);
+    const remoteTools = (await remote.client.listTools()).tools.map((t) => t.name);
+    assert.ok(!remoteTools.includes("get_authorization_url"));
+    assert.ok(!remoteTools.includes("exchange_code"));
+    assert.equal(remoteTools.length, 11);
+    await remote.client.close();
+    await remote.server.close();
+  });
+
+  it("rejects invalid arguments via Zod validation before calling handlers", async () => {
+    const { server, client } = await connectServer(false);
+    const res = await client.callTool({
+      name: "get_profile",
+      arguments: { profile_id: "123/../../user" },
+    });
+    assert.equal(res.isError, true);
+    const text = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+    assert.match(text, /Invalid arguments for get_profile/);
+    await client.close();
+    await server.close();
+  });
+});

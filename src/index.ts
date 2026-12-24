@@ -7,12 +7,24 @@
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createMcpServer } from "./server.js";
-import { EnvTokenStore, getOAuthConfig } from "./oauth.js";
+import { createTokenStore, getOAuthConfig } from "./oauth.js";
 
 async function main() {
-  const tokenStore = new EnvTokenStore();
-  const oauthConfig = getOAuthConfig();
-  const server = createMcpServer(tokenStore, oauthConfig);
+  const tokenStore = createTokenStore();
+  let oauthConfig = null;
+  try {
+    oauthConfig = getOAuthConfig();
+  } catch (err) {
+    // Allow running with a pre-supplied access token even without OAuth app credentials.
+    if (!tokenStore.getAccessToken()) {
+      throw err;
+    }
+  }
+
+  // Single-user local server: manual OAuth tools are available here.
+  const server = createMcpServer(tokenStore, oauthConfig, {
+    includeLocalOAuthTools: true,
+  });
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

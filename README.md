@@ -6,8 +6,8 @@ An MCP (Model Context Protocol) server that gives Claude access to [Geni](https:
 
 | Tool | Description |
 |---|---|
-| `get_authorization_url` | Start the OAuth flow — get the URL to authorize Claude |
-| `exchange_code` | Complete OAuth — exchange the code for tokens |
+| `get_authorization_url` | Start the OAuth flow — get the URL to authorize Claude (stdio mode only) |
+| `exchange_code` | Complete OAuth — exchange the code for tokens (stdio mode only) |
 | `get_my_profile` | Get your own Geni profile |
 | `get_profile` | Look up any profile by ID |
 | `update_profile` | Correct names, dates, locations, biography |
@@ -24,14 +24,14 @@ An MCP (Model Context Protocol) server that gives Claude access to [Geni](https:
 
 1. A Geni account at [geni.com](https://www.geni.com)
 2. A registered Geni app — create one at [geni.com/platform/developer/apps](https://www.geni.com/platform/developer/apps)
-3. Node.js 20+
+3. Node.js 22+
 
 ## Setup
 
 ### 1. Clone & install
 
 ```bash
-git clone https://github.com/raphink/geni-mcp.git
+git clone https://github.com/browncowdev/geni-mcp.git
 cd geni-mcp
 npm install
 npm run build
@@ -53,10 +53,16 @@ export GENI_CLIENT_ID="your_app_id"
 export GENI_CLIENT_SECRET="your_app_secret"
 export GENI_REDIRECT_URI="http://localhost:3000/oauth/callback"
 
-# Optional — skip OAuth flow if you already have a token:
+# Optional — seed the token store if you already have a token:
 export GENI_ACCESS_TOKEN="your_access_token"
 export GENI_REFRESH_TOKEN="your_refresh_token"  # enables auto-renewal
+
+# Optional — where tokens are saved between runs (default ~/.geni-mcp/tokens.json;
+# set to "" to keep them in memory only):
+export GENI_TOKEN_FILE="$HOME/.geni-mcp/tokens.json"
 ```
+
+Tokens obtained through `exchange_code` (or `npm run auth`) and refreshed access tokens are persisted to `GENI_TOKEN_FILE` (mode `0600`), so authorization survives restarts. Expired access tokens are refreshed automatically on the first `401` response.
 
 ## Running locally (Claude Code / Claude Desktop)
 
@@ -147,7 +153,11 @@ The function exposes two endpoints:
 }
 ```
 
-> **Note on token persistence:** Cloud Functions are stateless. The OAuth flow issues fresh tokens per session via the built-in MCP OAuth server. `GENI_CLIENT_ID` and `GENI_CLIENT_SECRET` are loaded at runtime from Cloud Secret Manager.
+> **Authentication:** Every `POST /mcp` request must carry `Authorization: Bearer <token>`; requests without a valid token receive `401` with a `WWW-Authenticate` challenge pointing MCP clients at the built-in OAuth server. The HTTP server never falls back to `GENI_ACCESS_TOKEN` / `GENI_REFRESH_TOKEN`. Manual `get_authorization_url` / `exchange_code` tools are exposed only in stdio mode.
+>
+> **Firestore cleanup:** Pending OAuth sessions and authorization codes are stored in `mcp_pending_auths` and `mcp_pending_tokens` with short expirations; consider enabling a Firestore TTL policy on `expiresAt`.
+>
+> **Note on token persistence:** Cloud Functions are stateless. The OAuth flow issues fresh tokens per session via the built-in MCP OAuth server. `GENI_CLIENT_ID` and `GENI_CLIENT_SECRET` are loaded at runtime from Cloud Secret Manager. Set `SERVER_URL` to your function's public HTTPS URL.
 
 ## First use — OAuth flow
 
@@ -176,14 +186,18 @@ After authenticating, Claude can do things like:
 
 ```
 src/
-  index.ts          # Stdio MCP server (local use)
-  gcpFunction.ts    # GCP Cloud Functions HTTP handler
-  tools.ts          # MCP tool definitions and handlers
-  geni-client.ts    # Geni REST API client
-  oauth.ts          # OAuth 2.0 flow helpers
-  types.ts          # TypeScript types for Geni API
-  zod-to-json.ts    # Zod → JSON Schema converter
-dist/               # Compiled output (after npm run build)
+  index.ts                # Stdio MCP server (local use)
+  gcpFunction.ts          # GCP Cloud Functions HTTP handler
+  server.ts               # Shared MCP server factory and Zod validation
+  tools.ts                # MCP tool definitions and handlers
+  geni-client.ts          # Geni REST API client
+  oauth.ts                # OAuth 2.0 helpers and persistent FileTokenStore
+  geni-oauth-provider.ts  # MCP OAuth server backed by Geni (HTTP mode)
+  oauth-helper.ts         # One-off local OAuth helper (npm run auth)
+  types.ts                # TypeScript types for Geni API
+test/
+  geni-mcp.test.ts        # Unit and MCP integration tests
+dist/                     # Compiled output (after npm run build)
 ```
 
 ## Development
@@ -192,6 +206,7 @@ dist/               # Compiled output (after npm run build)
 npm run dev         # Run with tsx (no compile step)
 npm run build       # Compile TypeScript
 npm run lint        # Type-check only
+npm test            # Run unit & MCP integration tests
 ```
 
 ## License

@@ -91,13 +91,22 @@ export interface GeniFamilyNode {
 
 export interface GeniFamilyEdge {
   rel: string;
+  rel_modifier?: string;
   union?: string;
+}
+
+export interface GeniUnionNode {
+  id: string;
+  status?: string;
+  marriage?: GeniEvent;
+  divorce?: GeniEvent;
+  edges?: Record<string, GeniFamilyEdge>;
 }
 
 export interface GeniImmediateFamily {
   focus: GeniFamilyNode;
-  nodes: Record<string, GeniFamilyNode>;
-  edges: Record<string, GeniFamilyEdge>;
+  nodes: Record<string, GeniFamilyNode | GeniUnionNode>;
+  edges?: Record<string, GeniFamilyEdge>;
 }
 
 export interface GeniRelationshipPathStep {
@@ -166,7 +175,7 @@ export interface GeniTokenResponse {
 }
 
 export interface GeniApiError {
-  error: string;
+  error: string | { type?: string; message?: string };
   message?: string;
   status?: number;
 }

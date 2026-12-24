@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Deploy geni-mcp to Google Cloud Functions (gen2) in the mcp-svcs project.
-# Usage: ./deploy.sh
+# Deploy geni-mcp to Google Cloud Functions (gen2).
+# Usage: GCP_PROJECT=my-project ./deploy.sh
 set -euo pipefail
 
 ACCOUNT="${GCLOUD_ACCOUNT:-$(gcloud config get-value account 2>/dev/null)}"
-PROJECT="mcp-svcs"
-REGION="europe-west1"
-FUNCTION="geni-mcp"
+PROJECT="${GCP_PROJECT:?Set GCP_PROJECT to your GCP project ID}"
+REGION="${GCP_REGION:-us-central1}"
+FUNCTION="${GCP_FUNCTION:-geni-mcp}"
 
 # Build TypeScript
 echo "Building TypeScript..."
