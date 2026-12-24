@@ -1,6 +1,6 @@
 {
   "name": "geni-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "MCP server for Geni genealogy platform — access and correct genealogy information via Claude",
   "main": "dist/gcpFunction.js",
   "type": "module",

@@ -6,11 +6,17 @@ import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
-import { formatImmediateFamily } from "../src/tools.js";
+import {
+  formatImmediateFamily,
+  formatAncestors,
+  formatDate,
+  formatProfile,
+} from "../src/tools.js";
 import {
   EnvTokenStore,
   FileTokenStore,
   createTokenStore,
+  getGeniOrigin,
 } from "../src/oauth.js";
 import {
   GeniClient,
@@ -18,10 +24,55 @@ import {
   formatGeniApiError,
 } from "../src/geni-client.js";
 import { createMcpServer } from "../src/server.js";
-import type { GeniImmediateFamily } from "../src/types.js";
+import type { GeniImmediateFamily, GeniProfile } from "../src/types.js";
 
-describe("formatImmediateFamily", () => {
-  it("derives parents, siblings, half-siblings, spouses, ex-spouses, and children from union edges", () => {
+describe("formatDate and formatProfile", () => {
+  it("formats exact, circa, before, after, and between dates", () => {
+    assert.equal(formatDate({ day: 15, month: 3, year: 1847 }), "15/3/1847");
+    assert.equal(formatDate({ year: 1850, circa: true }), "c. 1850");
+    assert.equal(formatDate({ year: 1840, range: "before" }), "before 1840");
+    assert.equal(formatDate({ year: 1880, range: "after" }), "after 1880");
+    assert.equal(
+      formatDate({
+        range: "between",
+        year: 1841,
+        end_year: 1850,
+      }),
+      "between 1841 and 1850"
+    );
+    assert.equal(formatDate(undefined), "unknown");
+  });
+
+  it("prints full about_me without truncating and includes vital/research fields", () => {
+    const longBio = "Research note. ".repeat(80).trim(); // >1000 chars
+    const profile: GeniProfile = {
+      id: "profile-99",
+      guid: "6000000000000099",
+      display_name: "Dr. Johann Schmidt",
+      title: "Dr.",
+      nicknames: ["Hans", "Johnny"],
+      occupation: "Physician",
+      cause_of_death: "Pneumonia",
+      public: true,
+      master_profile: true,
+      baptism: { date: { year: 1847, month: 4, day: 1 }, location: { city: "Berlin" } },
+      about_me: longBio,
+    };
+
+    const out = formatProfile(profile);
+    assert.ok(out.includes(longBio), "about_me must not be truncated");
+    assert.match(out, /Title: Dr\./);
+    assert.match(out, /Nicknames: Hans, Johnny/);
+    assert.match(out, /Occupation: Physician/);
+    assert.match(out, /Cause of death: Pneumonia/);
+    assert.match(out, /Baptized: 1\/4\/1847 in Berlin/);
+    assert.match(out, /Public: yes/);
+    assert.match(out, /Master Profile: yes/);
+  });
+});
+
+describe("formatImmediateFamily and formatAncestors", () => {
+  it("derives parents, siblings, half-siblings, spouses, ex-spouses, children, and union IDs", () => {
     const family: GeniImmediateFamily = {
       focus: { id: "profile-1", display_name: "Alice Smith" },
       nodes: {
@@ -84,13 +135,21 @@ describe("formatImmediateFamily", () => {
     const output = formatImmediateFamily(family);
 
     assert.match(output, /Immediate family of: Alice Smith/);
-    assert.match(output, /\*\*Parents:\*\*\n  • Robert Smith \(b\. 1950\) \[profile-2\]\n  • Mary Jones \(b\. 1952\) \[profile-3\]/);
+    assert.match(
+      output,
+      /\*\*Parents:\*\*\n  • Robert Smith \(b\. 1950\) \[profile-2\]\n  • Mary Jones \(b\. 1952\) \[profile-3\]/
+    );
     assert.match(output, /\*\*Spouse:\*\*\n  • David Lee \[profile-6\]/);
     assert.match(output, /\*\*Ex-spouse:\*\*\n  • Grace Old \[profile-9\]/);
     assert.match(output, /\*\*Sibling:\*\*\n  • Bob Smith \[profile-4\]/);
     assert.match(output, /\*\*Half-sibling:\*\*\n  • Carol Smith \[profile-5\]/);
-    assert.match(output, /\*\*Children:\*\*\n  • Eve Lee \[profile-7\]\n  • Frank Lee \[profile-8\] \[adopt\]/);
-    assert.doesNotMatch(output, /union-/);
+    assert.match(
+      output,
+      /\*\*Children:\*\*\n  • Eve Lee \[profile-7\]\n  • Frank Lee \[profile-8\] \[adopt\]/
+    );
+    assert.match(output, /\*\*Unions:\*\*/);
+    assert.match(output, /Parents union: union-10/);
+    assert.match(output, /Partner union with David Lee \(spouse\): union-12/);
     assert.doesNotMatch(output, /\*\*unknown:\*\*/);
   });
 
@@ -102,6 +161,49 @@ describe("formatImmediateFamily", () => {
 
     const output = formatImmediateFamily(family);
     assert.match(output, /No immediate family members found\./);
+  });
+
+  it("formats multi-generation ancestors grouped by generation", () => {
+    const graph: GeniImmediateFamily = {
+      focus: { id: "profile-1", display_name: "Alice" },
+      nodes: {
+        "profile-1": { id: "profile-1", display_name: "Alice" },
+        "profile-2": { id: "profile-2", display_name: "Dad" },
+        "profile-3": { id: "profile-3", display_name: "Mom" },
+        "profile-4": { id: "profile-4", display_name: "Grandpa" },
+        "profile-5": { id: "profile-5", display_name: "Great-Grandma" },
+        "union-1": {
+          id: "union-1",
+          edges: {
+            "profile-1": { rel: "child" },
+            "profile-2": { rel: "partner" },
+            "profile-3": { rel: "partner" },
+          },
+        },
+        "union-2": {
+          id: "union-2",
+          edges: {
+            "profile-2": { rel: "child" },
+            "profile-4": { rel: "partner" },
+          },
+        },
+        "union-3": {
+          id: "union-3",
+          edges: {
+            "profile-4": { rel: "child" },
+            "profile-5": { rel: "partner" },
+          },
+        },
+      },
+    };
+
+    const output = formatAncestors(graph);
+    assert.match(output, /\*\*Generation 1 \(Parents\):\*\*/);
+    assert.match(output, /Dad \[profile-2\]/);
+    assert.match(output, /\*\*Generation 2 \(Grandparents\):\*\*/);
+    assert.match(output, /Grandpa \[profile-4\]/);
+    assert.match(output, /\*\*Generation 3 \(Great-grandparents\):\*\*/);
+    assert.match(output, /Great-Grandma \[profile-5\]/);
   });
 });
 
@@ -149,40 +251,130 @@ describe("TokenStore", () => {
   });
 });
 
-describe("GeniClient helpers and 401 refresh", () => {
+describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
   const originalFetch = globalThis.fetch;
+  const origSandbox = process.env.GENI_SANDBOX;
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    if (origSandbox === undefined) delete process.env.GENI_SANDBOX;
+    else process.env.GENI_SANDBOX = origSandbox;
   });
 
   it("validates and normalizes entity IDs", () => {
     assert.equal(normalizeId("12345", "profile"), "profile-12345");
     assert.equal(normalizeId("profile-12345", "profile"), "profile-12345");
-    assert.equal(normalizeId("G6000000012345678", "profile"), "profile-G6000000012345678");
+    assert.equal(
+      normalizeId("G6000000012345678", "profile"),
+      "profile-G6000000012345678"
+    );
     assert.equal(normalizeId("union-999", "union"), "union-999");
 
-    assert.throws(() => normalizeId("123/../../user", "profile"), /Invalid profile ID/);
-    assert.throws(() => normalizeId("123?fields=all", "profile"), /Invalid profile ID/);
+    assert.throws(
+      () => normalizeId("123/../../user", "profile"),
+      /Invalid profile ID/
+    );
+    assert.throws(
+      () => normalizeId("123?fields=all", "profile"),
+      /Invalid profile ID/
+    );
     assert.throws(() => normalizeId("", "profile"), /Invalid profile ID/);
   });
 
   it("formats structured Geni API error objects without [object Object]", () => {
     const msg = formatGeniApiError(
       403,
-      JSON.stringify({ error: { type: "OAuthException", message: "Access denied" } })
+      JSON.stringify({
+        error: { type: "OAuthException", message: "Access denied" },
+      })
     );
     assert.equal(msg, "Geni API error 403: OAuthException: Access denied");
     assert.doesNotMatch(msg, /\[object Object\]/);
   });
 
+  it("respects GENI_SANDBOX and posts delete, union updates, and union child creation", async () => {
+    process.env.GENI_SANDBOX = "true";
+    assert.equal(getGeniOrigin(), "https://sandbox.geni.com");
+
+    const store = new EnvTokenStore();
+    store.setTokens("sandbox-token");
+
+    const seen: Array<{ method: string; url: string; body: string }> = [];
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
+      seen.push({
+        method: init?.method ?? "GET",
+        url,
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      return new Response(
+        JSON.stringify({ id: "profile-77", result: "deleted" }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as typeof fetch;
+
+    const client = new GeniClient(store, null);
+
+    await client.deleteProfile("77");
+    await client.updateUnion("union-10", {
+      marriage: { date: { year: 1969 }, location: { city: "Los Angeles" } },
+    });
+    await client.addChildToUnion("10", {
+      first_name: "Sam",
+      nicknames: ["Sammy", "Junior"],
+      relationship_modifier: "adopt",
+    });
+
+    assert.equal(seen[0]?.method, "POST");
+    assert.equal(
+      seen[0]?.url,
+      "https://sandbox.geni.com/api/profile-77/delete"
+    );
+
+    assert.equal(seen[1]?.method, "POST");
+    assert.equal(
+      seen[1]?.url,
+      "https://sandbox.geni.com/api/union-10/update"
+    );
+    const unionParams = new URLSearchParams(seen[1]?.body);
+    assert.equal(unionParams.get("marriage[date][year]"), "1969");
+    assert.equal(unionParams.get("marriage[location][city]"), "Los Angeles");
+
+    assert.equal(seen[2]?.method, "POST");
+    assert.equal(
+      seen[2]?.url,
+      "https://sandbox.geni.com/api/union-10/add-child"
+    );
+    const childParams = new URLSearchParams(seen[2]?.body);
+    assert.equal(childParams.get("first_name"), "Sam");
+    assert.equal(childParams.get("nicknames"), "Sammy, Junior");
+    assert.equal(childParams.get("relationship_modifier"), "adopt");
+  });
+
   it("sends Bearer header and refreshes once on 401", async () => {
+    delete process.env.GENI_SANDBOX;
     const store = new EnvTokenStore();
     store.setTokens("stale-token", "refresh-token-1");
 
     const calls: Array<{ url: string; auth: string | null }> = [];
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    globalThis.fetch = (async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+          ? input.toString()
+          : input.url;
       const headers = new Headers(init?.headers);
       calls.push({ url, auth: headers.get("authorization") });
 
@@ -200,7 +392,9 @@ describe("GeniClient helpers and 401 refresh", () => {
 
       if (headers.get("authorization") === "Bearer stale-token") {
         return new Response(
-          JSON.stringify({ error: { type: "OAuthException", message: "Invalid token" } }),
+          JSON.stringify({
+            error: { type: "OAuthException", message: "Invalid token" },
+          }),
           { status: 401 }
         );
       }
@@ -222,7 +416,6 @@ describe("GeniClient helpers and 401 refresh", () => {
     assert.equal(store.getAccessToken(), "fresh-token");
     assert.equal(store.getRefreshToken(), "refresh-token-2");
 
-    // Verify token was sent via Authorization header, never in query string
     const apiCalls = calls.filter((c) => c.url.includes("/api/profile"));
     assert.equal(apiCalls.length, 2);
     assert.equal(apiCalls[0]?.auth, "Bearer stale-token");
@@ -238,7 +431,8 @@ describe("MCP server tool exposure and validation", () => {
     store.setTokens("test-token");
     const server = createMcpServer(store, null, { includeLocalOAuthTools });
     const client = new Client({ name: "test-client", version: "1.0.0" });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
     await Promise.all([
       server.connect(serverTransport),
       client.connect(clientTransport),
@@ -251,15 +445,23 @@ describe("MCP server tool exposure and validation", () => {
     const localTools = (await local.client.listTools()).tools.map((t) => t.name);
     assert.ok(localTools.includes("get_authorization_url"));
     assert.ok(localTools.includes("exchange_code"));
-    assert.equal(localTools.length, 13);
+    assert.ok(localTools.includes("delete_profile"));
+    assert.ok(localTools.includes("update_union"));
+    assert.ok(localTools.includes("add_to_union"));
+    assert.ok(localTools.includes("get_ancestors"));
+    assert.ok(localTools.includes("list_managed_profiles"));
+    assert.ok(localTools.includes("get_profile_documents"));
+    assert.equal(localTools.length, 19);
     await local.client.close();
     await local.server.close();
 
     const remote = await connectServer(false);
-    const remoteTools = (await remote.client.listTools()).tools.map((t) => t.name);
+    const remoteTools = (await remote.client.listTools()).tools.map(
+      (t) => t.name
+    );
     assert.ok(!remoteTools.includes("get_authorization_url"));
     assert.ok(!remoteTools.includes("exchange_code"));
-    assert.equal(remoteTools.length, 11);
+    assert.equal(remoteTools.length, 17);
     await remote.client.close();
     await remote.server.close();
   });
@@ -271,8 +473,16 @@ describe("MCP server tool exposure and validation", () => {
       arguments: { profile_id: "123/../../user" },
     });
     assert.equal(res.isError, true);
-    const text = (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
+    const text =
+      (res.content as Array<{ type: string; text: string }>)[0]?.text ?? "";
     assert.match(text, /Invalid arguments for get_profile/);
+
+    const badDelete = await client.callTool({
+      name: "delete_profile",
+      arguments: { profile_id: "bad/id" },
+    });
+    assert.equal(badDelete.isError, true);
+
     await client.close();
     await server.close();
   });

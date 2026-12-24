@@ -11,7 +11,7 @@ import { GeniClient } from "./geni-client.js";
 import type { OAuthConfig, TokenStore } from "./oauth.js";
 
 export const SERVER_NAME = "geni-mcp";
-export const SERVER_VERSION = "1.1.0";
+export const SERVER_VERSION = "1.2.0";
 
 export interface McpServerOptions {
   /**

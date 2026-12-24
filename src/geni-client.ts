@@ -3,18 +3,20 @@
 import type {
   GeniProfile,
   GeniProfileUpdatePayload,
+  GeniUnionUpdatePayload,
+  GeniDeleteResponse,
   GeniImmediateFamily,
   GeniRelationshipPathResponse,
   GeniUnion,
+  GeniDocumentsResponse,
+  GeniProfilesPageResponse,
   GeniSearchResponse,
   GeniMergeCandidatesResponse,
   RelationshipType,
 } from "./types.js";
 import type { OAuthConfig, TokenStore } from "./oauth.js";
-import { refreshAccessToken } from "./oauth.js";
+import { getGeniOrigin, refreshAccessToken } from "./oauth.js";
 
-const GENI_ORIGIN = "https://www.geni.com";
-const GENI_API_BASE = `${GENI_ORIGIN}/api`;
 const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 40;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 10_000;
 const DEFAULT_MAX_429_RETRIES = 3;
@@ -29,25 +31,48 @@ const PROFILE_FIELDS = [
   "last_name",
   "maiden_name",
   "suffix",
+  "title",
+  "nicknames",
   "gender",
   "is_alive",
   "public",
   "big_tree",
   "claimed",
+  "locked",
   "master_profile",
+  "merge_pending",
+  "merged_into",
+  "occupation",
+  "cause_of_death",
   "url",
   "profile_url",
   "birth",
+  "baptism",
   "death",
   "burial",
-  "baptism",
+  "current_residence",
   "about_me",
   "unions",
   "nationalities",
+  "names",
   "photo_urls",
   "created_at",
   "updated_at",
-  "manager",
+  "managers",
+].join(",");
+
+const SUMMARY_PROFILE_FIELDS = [
+  "id",
+  "name",
+  "display_name",
+  "gender",
+  "is_alive",
+  "public",
+  "claimed",
+  "birth",
+  "death",
+  "profile_url",
+  "url",
 ].join(",");
 
 export class GeniClient {
@@ -113,9 +138,10 @@ export class GeniClient {
     params?: Record<string, string>,
     body?: unknown
   ): Promise<T> {
-    const url = new URL(`${GENI_API_BASE}${path}`);
+    const origin = getGeniOrigin();
+    const url = new URL(`${origin}/api${path}`);
     // Defense in depth: never let a crafted path escape the /api/ prefix.
-    if (url.origin !== GENI_ORIGIN || !url.pathname.startsWith("/api/")) {
+    if (url.origin !== origin || !url.pathname.startsWith("/api/")) {
       throw new Error("Refusing to call a non-API Geni URL");
     }
     if (params) {
@@ -219,7 +245,9 @@ export class GeniClient {
 
   /** Get the authenticated user's own profile. */
   async getMyProfile(): Promise<GeniProfile> {
-    return this.request<GeniProfile>("GET", "/profile");
+    return this.request<GeniProfile>("GET", "/profile", {
+      fields: PROFILE_FIELDS,
+    });
   }
 
   /** Get a profile by ID (e.g. "profile-123456789" or just "123456789"). */
@@ -236,17 +264,36 @@ export class GeniClient {
     updates: GeniProfileUpdatePayload
   ): Promise<GeniProfile> {
     const id = normalizeProfileId(profileId);
-    return this.request<GeniProfile>("POST", `/${id}/update`, undefined, updates);
+    return this.request<GeniProfile>(
+      "POST",
+      `/${id}/update`,
+      { fields: PROFILE_FIELDS },
+      normalizeProfilePayload(updates)
+    );
   }
 
   /** Create a new profile. */
   async createProfile(
     data: GeniProfileUpdatePayload & { first_name: string }
   ): Promise<GeniProfile> {
-    return this.request<GeniProfile>("POST", "/profile/add", undefined, data);
+    return this.request<GeniProfile>(
+      "POST",
+      "/profile/add",
+      undefined,
+      normalizeProfilePayload(data)
+    );
   }
 
-  // ── Family endpoints ────────────────────────────────────────────────────────
+  /**
+   * Delete a profile you manage. Geni rejects deletion if the profile is
+   * claimed by a user or if deleting it would orphan connected relatives.
+   */
+  async deleteProfile(profileId: string): Promise<GeniDeleteResponse> {
+    const id = normalizeProfileId(profileId);
+    return this.request<GeniDeleteResponse>("POST", `/${id}/delete`);
+  }
+
+  // ── Family & union endpoints ────────────────────────────────────────────────
 
   /** Get parents, siblings, spouses, and children of a profile. */
   async getImmediateFamily(profileId: string): Promise<GeniImmediateFamily> {
@@ -254,6 +301,23 @@ export class GeniClient {
     return this.request<GeniImmediateFamily>(
       "GET",
       `/${id}/immediate-family`
+    );
+  }
+
+  /** Get ancestors of a profile up to N generations (default 5, max 20). */
+  async getAncestors(
+    profileId: string,
+    generations?: number
+  ): Promise<GeniImmediateFamily> {
+    const id = normalizeProfileId(profileId);
+    const params: Record<string, string> = {};
+    if (generations !== undefined) {
+      params["generations"] = String(generations);
+    }
+    return this.request<GeniImmediateFamily>(
+      "GET",
+      `/${id}/ancestors`,
+      params
     );
   }
 
@@ -276,6 +340,43 @@ export class GeniClient {
     return this.request<GeniUnion>("GET", `/${id}`);
   }
 
+  /** Update marriage and/or divorce events on a union. */
+  async updateUnion(
+    unionId: string,
+    updates: GeniUnionUpdatePayload
+  ): Promise<GeniUnion> {
+    const id = normalizeUnionId(unionId);
+    return this.request<GeniUnion>("POST", `/${id}/update`, undefined, updates);
+  }
+
+  /** Add a new child to a specific existing union. */
+  async addChildToUnion(
+    unionId: string,
+    newPersonData: GeniProfileUpdatePayload & { first_name: string }
+  ): Promise<GeniProfile> {
+    const id = normalizeUnionId(unionId);
+    return this.request<GeniProfile>(
+      "POST",
+      `/${id}/add-child`,
+      undefined,
+      normalizeProfilePayload(newPersonData)
+    );
+  }
+
+  /** Add a new partner/spouse to a specific existing union. */
+  async addPartnerToUnion(
+    unionId: string,
+    newPersonData: GeniProfileUpdatePayload & { first_name: string }
+  ): Promise<GeniProfile> {
+    const id = normalizeUnionId(unionId);
+    return this.request<GeniProfile>(
+      "POST",
+      `/${id}/add-partner`,
+      undefined,
+      normalizeProfilePayload(newPersonData)
+    );
+  }
+
   /** Add a relationship to a profile. */
   async addRelation(
     profileId: string,
@@ -288,7 +389,44 @@ export class GeniClient {
       "POST",
       `/${id}/${endpoint}`,
       undefined,
-      newPersonData
+      normalizeProfilePayload(newPersonData)
+    );
+  }
+
+  // ── Documents & managed profiles ────────────────────────────────────────────
+
+  /** List documents/sources tagged with a profile. */
+  async getProfileDocuments(
+    profileId: string,
+    options?: { page?: number; perPage?: number }
+  ): Promise<GeniDocumentsResponse> {
+    const id = normalizeProfileId(profileId);
+    const params: Record<string, string> = {};
+    if (options?.page !== undefined) params["page"] = String(options.page);
+    if (options?.perPage !== undefined) {
+      params["per_page"] = String(options.perPage);
+    }
+    return this.request<GeniDocumentsResponse>(
+      "GET",
+      `/${id}/documents`,
+      params
+    );
+  }
+
+  /** List profiles managed by the authenticated user. */
+  async getManagedProfiles(options?: {
+    page?: number;
+    perPage?: number;
+  }): Promise<GeniProfilesPageResponse> {
+    const params: Record<string, string> = { fields: SUMMARY_PROFILE_FIELDS };
+    if (options?.page !== undefined) params["page"] = String(options.page);
+    if (options?.perPage !== undefined) {
+      params["per_page"] = String(options.perPage);
+    }
+    return this.request<GeniProfilesPageResponse>(
+      "GET",
+      "/user/managed-profiles",
+      params
     );
   }
 
@@ -357,6 +495,19 @@ export class GeniClient {
 // Anything else — slashes, dots, "?", "#", "%" — could rewrite the API path or
 // inject query parameters, so reject it.
 const ID_BODY_RE = /^[A-Za-z0-9]{1,40}$/;
+
+/**
+ * Normalize profile payloads before form-encoding. Geni returns `nicknames` as
+ * an array but documents setting it as a comma-delimited string.
+ */
+function normalizeProfilePayload(
+  payload: GeniProfileUpdatePayload
+): GeniProfileUpdatePayload {
+  if (Array.isArray(payload.nicknames)) {
+    return { ...payload, nicknames: payload.nicknames.join(", ") };
+  }
+  return payload;
+}
 
 /** Normalize an entity ID to the "prefix-XXXX" form, rejecting unsafe input. */
 export function normalizeId(id: string, prefix: string): string {

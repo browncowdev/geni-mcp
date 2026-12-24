@@ -9,13 +9,19 @@ An MCP (Model Context Protocol) server that gives Claude access to [Geni](https:
 | `get_authorization_url` | Start the OAuth flow — get the URL to authorize Claude (stdio mode only) |
 | `exchange_code` | Complete OAuth — exchange the code for tokens (stdio mode only) |
 | `get_my_profile` | Get your own Geni profile |
-| `get_profile` | Look up any profile by ID |
-| `update_profile` | Correct names, dates, locations, biography |
-| `create_profile` | Add a new person to Geni |
-| `get_immediate_family` | Get parents, siblings, spouses, children |
+| `get_profile` | Look up any profile by ID (full bio, vital events, locations, metadata) |
+| `list_managed_profiles` | List profiles you manage (paginated) |
+| `update_profile` | Update names, dates (exact/circa/before/after/between), places, occupation, bio |
+| `create_profile` | Create a new standalone person on Geni |
+| `delete_profile` | Permanently delete a managed profile |
+| `get_immediate_family` | Get parents, spouses/ex-spouses, siblings, half-siblings, children, and union IDs |
+| `get_ancestors` | Get multi-generation ancestors (up to 20 generations) |
 | `get_relationship_path` | Find relationship path between two profiles |
-| `get_union` | Get a family unit (couple + children) |
-| `add_relation` | Add a parent, child, sibling, or spouse |
+| `get_union` | Get a family unit (couple, children, marriage/divorce dates) |
+| `update_union` | Update marriage or divorce dates and locations on a union |
+| `add_to_union` | Add a new child or partner directly to a specific existing union |
+| `add_relation` | Add a parent, child, sibling, or spouse to a profile |
+| `get_profile_documents` | List source documents and records attached to a profile |
 | `search_profiles` | Search by name with optional birth/death filters |
 | `get_merge_candidates` | Find potential duplicate profiles |
 | `merge_profiles` | Merge a duplicate into a base profile |
@@ -60,6 +66,9 @@ export GENI_REFRESH_TOKEN="your_refresh_token"  # enables auto-renewal
 # Optional — where tokens are saved between runs (default ~/.geni-mcp/tokens.json;
 # set to "" to keep them in memory only):
 export GENI_TOKEN_FILE="$HOME/.geni-mcp/tokens.json"
+
+# Optional — target https://sandbox.geni.com for testing writes safely:
+# export GENI_SANDBOX=true
 ```
 
 Tokens obtained through `exchange_code` (or `npm run auth`) and refreshed access tokens are persisted to `GENI_TOKEN_FILE` (mode `0600`), so authorization survives restarts. Expired access tokens are refreshed automatically on the first `401` response.

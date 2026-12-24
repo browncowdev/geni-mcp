@@ -17,8 +17,24 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { GeniTokenResponse } from "./types.js";
 
-const GENI_AUTH_URL = "https://www.geni.com/oauth/authorize";
-const GENI_TOKEN_URL = "https://www.geni.com/oauth/token";
+/**
+ * Resolve Geni origin. Set GENI_SANDBOX=true (or 1) to target sandbox.geni.com
+ * for safely testing tree writes before modifying the live World Family Tree.
+ */
+export function getGeniOrigin(): string {
+  const flag = process.env.GENI_SANDBOX?.toLowerCase();
+  return flag === "true" || flag === "1"
+    ? "https://sandbox.geni.com"
+    : "https://www.geni.com";
+}
+
+function getGeniAuthUrl(): string {
+  return `${getGeniOrigin()}/oauth/authorize`;
+}
+
+function getGeniTokenUrl(): string {
+  return `${getGeniOrigin()}/oauth/token`;
+}
 
 export interface OAuthConfig {
   clientId: string;
@@ -198,7 +214,7 @@ export function buildAuthorizationUrl(
     scope: scopes,
   });
   if (state) params.set("state", state);
-  return `${GENI_AUTH_URL}?${params.toString()}`;
+  return `${getGeniAuthUrl()}?${params.toString()}`;
 }
 
 /**
@@ -216,7 +232,7 @@ export async function exchangeCodeForTokens(
     code,
   });
 
-  const res = await fetch(GENI_TOKEN_URL, {
+  const res = await fetch(getGeniTokenUrl(), {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),
@@ -244,7 +260,7 @@ export async function refreshAccessToken(
     refresh_token: refreshToken,
   });
 
-  const res = await fetch(GENI_TOKEN_URL, {
+  const res = await fetch(getGeniTokenUrl(), {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: body.toString(),

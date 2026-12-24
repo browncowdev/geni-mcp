@@ -15,6 +15,7 @@ import type {
   GeniFamilyNode,
   GeniUnionNode,
   GeniImmediateFamily,
+  GeniUnion,
   GeniSearchResult,
   GeniMergeCandidate,
   GeniRelationshipPathResponse,
@@ -57,21 +58,54 @@ const GeniDateSchema = z.object({
   month: z.number().int().min(1).max(12).optional().describe("Month (1-12)"),
   day: z.number().int().min(1).max(31).optional().describe("Day of month"),
   circa: z.boolean().optional().describe("True if date is approximate"),
+  range: z
+    .enum(["before", "after", "between"])
+    .optional()
+    .describe("Date range qualifier: 'before', 'after', or 'between'"),
+  end_year: z
+    .number()
+    .int()
+    .min(1)
+    .max(9999)
+    .optional()
+    .describe("End year (only valid when range is 'between')"),
+  end_month: z
+    .number()
+    .int()
+    .min(1)
+    .max(12)
+    .optional()
+    .describe("End month 1-12 (only valid when range is 'between')"),
+  end_day: z
+    .number()
+    .int()
+    .min(1)
+    .max(31)
+    .optional()
+    .describe("End day 1-31 (only valid when range is 'between')"),
+  end_circa: z
+    .boolean()
+    .optional()
+    .describe("True if the end date is approximate"),
 });
 
 const GeniLocationSchema = z.object({
+  place_name: shortText()
+    .optional()
+    .describe("Specific place name (e.g. hospital, cemetery, parish, or full place string)"),
   city: shortText().optional().describe("City or town"),
   county: shortText().optional().describe("County or district"),
   state: shortText().optional().describe("State or province"),
   country: shortText().optional().describe("Country name"),
-  place_name: shortText()
-    .optional()
-    .describe("Full place name if city/country not available"),
+  street_address1: shortText().optional().describe("Street address line 1"),
+  street_address2: shortText().optional().describe("Street address line 2"),
+  street_address3: shortText().optional().describe("Street address line 3"),
 });
 
 const GeniEventSchema = z.object({
   date: GeniDateSchema.optional(),
   location: GeniLocationSchema.optional(),
+  description: shortText().optional().describe("Optional event description"),
 });
 
 const ProfileUpdateSchema = z.object({
@@ -81,11 +115,22 @@ const ProfileUpdateSchema = z.object({
   maiden_name: shortText()
     .optional()
     .describe("Birth surname (for married women)"),
+  display_name: shortText().optional().describe("Display name override"),
   suffix: shortText().optional().describe("e.g. Jr., Sr., III"),
+  title: shortText().optional().describe("Name title / prefix (e.g. Dr., Rev., Sir)"),
+  nicknames: z
+    .array(shortText())
+    .max(20)
+    .optional()
+    .describe("Alternate names / nicknames (also known as)"),
   gender: z.enum(["male", "female", "unknown"]).optional().describe("Gender"),
   is_alive: z.boolean().optional().describe("Whether the person is living"),
-  about_me: longText().optional().describe("Biography / notes"),
+  public: z.boolean().optional().describe("Whether the profile is public"),
+  occupation: shortText().optional().describe("Primary occupation"),
+  cause_of_death: shortText().optional().describe("Cause of death"),
+  about_me: longText().optional().describe("Biography / research notes / sources"),
   birth: GeniEventSchema.optional().describe("Birth date and place"),
+  baptism: GeniEventSchema.optional().describe("Baptism / christening date and place"),
   death: GeniEventSchema.optional().describe("Death date and place"),
   burial: GeniEventSchema.optional().describe("Burial date and place"),
   nationalities: z
@@ -95,26 +140,57 @@ const ProfileUpdateSchema = z.object({
     .describe("List of nationalities"),
 });
 
+const NewPersonSchema = ProfileUpdateSchema.extend({
+  first_name: shortText().min(1).describe("First name (required)"),
+});
+
 // ── Tool result helpers ───────────────────────────────────────────────────────
 
 function ok(text: string) {
   return { content: [{ type: "text" as const, text }] };
 }
 
-function formatDate(d?: GeniDate): string {
-  if (!d) return "unknown";
+function formatDatePart(
+  year?: number,
+  month?: number,
+  day?: number,
+  circa?: boolean
+): string {
   const parts: string[] = [];
-  if (d.day) parts.push(String(d.day));
-  if (d.month) parts.push(String(d.month));
-  if (d.year) parts.push(String(d.year));
+  if (day) parts.push(String(day));
+  if (month) parts.push(String(month));
+  if (year) parts.push(String(year));
+  if (!parts.length) return "unknown";
   const date = parts.join("/");
-  return d.circa ? `c. ${date}` : date;
+  return circa ? `c. ${date}` : date;
+}
+
+export function formatDate(d?: GeniDate): string {
+  if (!d) return "unknown";
+  const start = formatDatePart(d.year, d.month, d.day, d.circa);
+  if (start === "unknown") return "unknown";
+  if (d.range === "before") return `before ${start}`;
+  if (d.range === "after") return `after ${start}`;
+  if (d.range === "between") {
+    const end = formatDatePart(d.end_year, d.end_month, d.end_day, d.end_circa);
+    return end !== "unknown" ? `between ${start} and ${end}` : `between ${start}`;
+  }
+  return start;
 }
 
 function formatLocation(l?: GeniLocation): string {
   if (!l) return "unknown";
   return (
-    [l.place_name, l.city, l.county, l.state, l.country]
+    [
+      l.place_name,
+      l.street_address1,
+      l.street_address2,
+      l.street_address3,
+      l.city,
+      l.county,
+      l.state,
+      l.country,
+    ]
       .filter(Boolean)
       .join(", ") || "unknown"
   );
@@ -264,32 +340,84 @@ export const tools: ToolDefinition[] = [
   {
     name: "create_profile",
     description:
-      "Create a new Geni profile. First name is required. " +
-      "Use add_relation to link the new profile to an existing family member instead.",
-    inputSchema: z.object({
-      first_name: shortText().min(1).describe("First name (required)"),
-      last_name: shortText().optional().describe("Last (family) name"),
-      middle_name: shortText().optional().describe("Middle name"),
-      maiden_name: shortText().optional().describe("Birth surname (for married women)"),
-      gender: z.enum(["male", "female", "unknown"]).optional().describe("Gender"),
-      is_alive: z.boolean().optional().describe("Whether the person is living"),
-      birth: GeniEventSchema.optional().describe("Birth date and place"),
-      death: GeniEventSchema.optional().describe("Death date and place"),
-      about_me: longText().optional().describe("Biography / notes"),
-    }),
+      "Create a new standalone Geni profile. First name is required. " +
+      "Prefer add_relation or add_to_union when attaching a new person to your existing tree.",
+    inputSchema: NewPersonSchema,
     async handler(input, { client }) {
-      const data = input as { first_name: string } & z.infer<typeof ProfileUpdateSchema>;
+      const data = input as z.infer<typeof NewPersonSchema>;
       const profile = await client.createProfile(data);
       return ok(`✅ Profile created.\n\n${formatProfile(profile)}`);
     },
   },
 
-  // ── Family ─────────────────────────────────────────────────────────────────
+  {
+    name: "delete_profile",
+    description:
+      "Permanently delete a Geni profile you manage. " +
+      "⚠️ Cannot be undone — verify the profile with get_profile and get_immediate_family first. " +
+      "Geni rejects deletion if the profile is claimed by a user or if deleting it would disconnect/orphan other relatives (remove dependent leaf profiles first).",
+    inputSchema: z.object({
+      profile_id: profileIdSchema().describe("Geni profile ID to delete"),
+    }),
+    async handler(input, { client }) {
+      const { profile_id } = input as { profile_id: string };
+      const res = await client.deleteProfile(profile_id);
+      return ok(
+        `✅ Profile ${profile_id} deleted (result: ${res.result ?? "ok"}).`
+      );
+    },
+  },
+
+  {
+    name: "list_managed_profiles",
+    description:
+      "List profiles managed by the authenticated user (paginated, up to 50 per page). " +
+      "Useful for auditing or systematically updating people in your tree.",
+    inputSchema: z.object({
+      page: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .optional()
+        .describe("Page number (default 1)"),
+      per_page: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("Results per page (1-50, default 50)"),
+    }),
+    async handler(input, { client }) {
+      const { page, per_page } = input as {
+        page?: number;
+        per_page?: number;
+      };
+      const resp = await client.getManagedProfiles({
+        page,
+        perPage: per_page,
+      });
+      if (!resp.results?.length) {
+        return ok("No managed profiles found on this page.");
+      }
+      const lines = [
+        `Managed profiles (page ${resp.page ?? page ?? 1}, ${resp.results.length} shown${resp.next_page ? ", more pages available" : ""}):`,
+        "",
+      ];
+      for (const p of resp.results) {
+        lines.push(formatSearchHit(p));
+      }
+      return ok(lines.join("\n"));
+    },
+  },
+
+  // ── Family & unions ────────────────────────────────────────────────────────
 
   {
     name: "get_immediate_family",
     description:
-      "Get the immediate family of a profile: parents, siblings, spouses, and children.",
+      "Get the immediate family of a profile (parents, spouses/ex-spouses, siblings, half-siblings, children) along with their union IDs.",
     inputSchema: z.object({
       profile_id: profileIdSchema().describe("Geni profile ID"),
     }),
@@ -297,6 +425,30 @@ export const tools: ToolDefinition[] = [
       const { profile_id } = input as { profile_id: string };
       const family = await client.getImmediateFamily(profile_id);
       return ok(formatImmediateFamily(family));
+    },
+  },
+
+  {
+    name: "get_ancestors",
+    description:
+      "Get multi-generation ancestors of a profile (parents, grandparents, great-grandparents, etc.) in one call.",
+    inputSchema: z.object({
+      profile_id: profileIdSchema().describe("Geni profile ID"),
+      generations: z
+        .number()
+        .int()
+        .min(1)
+        .max(20)
+        .optional()
+        .describe("Number of generations to retrieve (default 5, max 20)"),
+    }),
+    async handler(input, { client }) {
+      const { profile_id, generations } = input as {
+        profile_id: string;
+        generations?: number;
+      };
+      const graph = await client.getAncestors(profile_id, generations);
+      return ok(formatAncestors(graph));
     },
   },
 
@@ -331,24 +483,77 @@ export const tools: ToolDefinition[] = [
   {
     name: "get_union",
     description:
-      "Get a Geni union (family unit: couple + their children) by union ID.",
+      "Get a Geni union (family unit: couple + their children, marriage/divorce dates) by union ID.",
     inputSchema: z.object({
       union_id: unionIdSchema().describe("Geni union ID (e.g. 'union-123456')"),
     }),
     async handler(input, { client }) {
       const { union_id } = input as { union_id: string };
       const union = await client.getUnion(union_id);
-      const lines = [
-        `Union: ${union.id}`,
-        `Status: ${union.status ?? "unknown"}`,
-      ];
-      if (union.partners?.length)
-        lines.push(`Partners: ${union.partners.join(", ")}`);
-      if (union.children?.length)
-        lines.push(`Children: ${union.children.join(", ")}`);
-      if (union.marriage) lines.push(formatEvent(union.marriage, "Marriage"));
-      if (union.divorce) lines.push(formatEvent(union.divorce, "Divorce"));
-      return ok(lines.filter(Boolean).join("\n"));
+      return ok(formatUnion(union));
+    },
+  },
+
+  {
+    name: "update_union",
+    description:
+      "Update marriage and/or divorce date and place on a Geni union. " +
+      "Get the union ID from get_immediate_family or get_profile.",
+    inputSchema: z.object({
+      union_id: unionIdSchema().describe("Geni union ID (e.g. 'union-123456')"),
+      marriage: GeniEventSchema.optional().describe("Marriage date and location"),
+      divorce: GeniEventSchema.optional().describe("Divorce date and location"),
+    }),
+    async handler(input, { client }) {
+      const { union_id, marriage, divorce } = input as {
+        union_id: string;
+        marriage?: z.infer<typeof GeniEventSchema>;
+        divorce?: z.infer<typeof GeniEventSchema>;
+      };
+      const updated = await client.updateUnion(union_id, {
+        ...(marriage !== undefined && { marriage }),
+        ...(divorce !== undefined && { divorce }),
+      });
+      return ok(`✅ Union updated.\n\n${formatUnion(updated)}`);
+    },
+  },
+
+  {
+    name: "add_to_union",
+    description:
+      "Add a new child or partner directly to an existing Geni union (e.g. 'union-123456'). " +
+      "Use this instead of add_relation when adding a child to a specific couple (especially if a parent has multiple marriages/unions) or adding the second parent to an existing single-parent union.",
+    inputSchema: z.object({
+      union_id: unionIdSchema().describe("Existing Geni union ID (e.g. 'union-123456')"),
+      role: z
+        .enum(["child", "partner"])
+        .describe("Whether to add the new person as a 'child' or 'partner' in this union"),
+      new_person: NewPersonSchema.describe("Profile data for the new person"),
+      relationship_modifier: z
+        .enum(["adopt", "foster"])
+        .optional()
+        .describe("Optional modifier when role is 'child' ('adopt' or 'foster')"),
+    }),
+    async handler(input, { client }) {
+      const { union_id, role, new_person, relationship_modifier } = input as {
+        union_id: string;
+        role: "child" | "partner";
+        new_person: z.infer<typeof NewPersonSchema>;
+        relationship_modifier?: "adopt" | "foster";
+      };
+      const payload = {
+        ...new_person,
+        ...(role === "child" && relationship_modifier
+          ? { relationship_modifier }
+          : {}),
+      };
+      const created =
+        role === "child"
+          ? await client.addChildToUnion(union_id, payload)
+          : await client.addPartnerToUnion(union_id, payload);
+      return ok(
+        `✅ Added ${role} to ${union_id}.\n\n${formatProfile(created)}`
+      );
     },
   },
 
@@ -356,7 +561,9 @@ export const tools: ToolDefinition[] = [
     name: "add_relation",
     description:
       "Add a new family member (parent, child, sibling, or spouse) to an existing profile. " +
-      "Creates the new profile and links it in one step.",
+      "Creates the new profile and links it in one step. " +
+      "Note: If adding a child to a couple that already has a union (or a parent with multiple spouses), prefer add_to_union with the union_id so the child links to both parents cleanly. " +
+      "For a half-sibling, add a child to the shared parent's other union with add_to_union (or add_relation 'child' on the shared parent).",
     inputSchema: z.object({
       profile_id: profileIdSchema().describe(
         "The existing profile to add the relation to"
@@ -364,22 +571,27 @@ export const tools: ToolDefinition[] = [
       relationship: z
         .enum(["parent", "child", "sibling", "spouse", "half_sibling"])
         .describe("The relationship of the new person to the existing profile"),
-      new_person: z
-        .object({
-          first_name: shortText().min(1).describe("First name (required)"),
-          last_name: shortText().optional().describe("Last (family) name"),
-          middle_name: shortText().optional().describe("Middle name"),
-          maiden_name: shortText().optional().describe("Birth surname (for married women)"),
-          gender: z.enum(["male", "female", "unknown"]).optional().describe("Gender"),
-          is_alive: z.boolean().optional().describe("Whether the person is living"),
-          birth: GeniEventSchema.optional().describe("Birth date and place"),
-          death: GeniEventSchema.optional().describe("Death date and place"),
-          about_me: longText().optional().describe("Biography / notes"),
-        })
-        .describe("Data for the new family member"),
+      new_person: NewPersonSchema.describe("Data for the new family member"),
+      relationship_modifier: z
+        .enum(["adopt", "foster"])
+        .optional()
+        .describe("Optional modifier when adding a child or sibling ('adopt' or 'foster')"),
+      marriage: GeniEventSchema.optional().describe(
+        "Optional marriage date and place when relationship is 'spouse'"
+      ),
+      divorce: GeniEventSchema.optional().describe(
+        "Optional divorce date and place when relationship is 'spouse'"
+      ),
     }),
     async handler(input, { client }) {
-      const { profile_id, relationship, new_person } = input as {
+      const {
+        profile_id,
+        relationship,
+        new_person,
+        relationship_modifier,
+        marriage,
+        divorce,
+      } = input as {
         profile_id: string;
         relationship:
           | "parent"
@@ -387,16 +599,72 @@ export const tools: ToolDefinition[] = [
           | "sibling"
           | "spouse"
           | "half_sibling";
-        new_person: { first_name: string } & z.infer<typeof ProfileUpdateSchema>;
+        new_person: z.infer<typeof NewPersonSchema>;
+        relationship_modifier?: "adopt" | "foster";
+        marriage?: z.infer<typeof GeniEventSchema>;
+        divorce?: z.infer<typeof GeniEventSchema>;
       };
-      const created = await client.addRelation(
-        profile_id,
-        relationship,
-        new_person
-      );
+      const created = await client.addRelation(profile_id, relationship, {
+        ...new_person,
+        ...(relationship_modifier && { relationship_modifier }),
+        ...(marriage && { marriage }),
+        ...(divorce && { divorce }),
+      });
       return ok(
         `✅ Added ${relationship} to profile ${profile_id}.\n\n${formatProfile(created)}`
       );
+    },
+  },
+
+  // ── Documents / sources ────────────────────────────────────────────────────
+
+  {
+    name: "get_profile_documents",
+    description:
+      "List documents and source records (certificates, census scans, notes) tagged with a Geni profile.",
+    inputSchema: z.object({
+      profile_id: profileIdSchema().describe("Geni profile ID"),
+      page: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .optional()
+        .describe("Page number (default 1)"),
+      per_page: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("Results per page (1-50, default 50)"),
+    }),
+    async handler(input, { client }) {
+      const { profile_id, page, per_page } = input as {
+        profile_id: string;
+        page?: number;
+        per_page?: number;
+      };
+      const resp = await client.getProfileDocuments(profile_id, {
+        page,
+        perPage: per_page,
+      });
+      if (!resp.results?.length) {
+        return ok(`No documents found for ${profile_id}.`);
+      }
+      const total = resp.total_count ?? resp.results.length;
+      const lines = [
+        `Documents for ${profile_id} (${resp.results.length} of ${total}, page ${resp.page ?? page ?? 1}):`,
+        "",
+      ];
+      for (const doc of resp.results) {
+        lines.push(`• **${doc.title ?? "Untitled"}** [${doc.id}]`);
+        if (doc.content_type) lines.push(`  Type: ${doc.content_type}`);
+        if (doc.description) lines.push(`  Description: ${doc.description}`);
+        if (doc.source_url) lines.push(`  Source URL: ${doc.source_url}`);
+        else if (doc.url) lines.push(`  URL: ${doc.url}`);
+      }
+      return ok(lines.join("\n"));
     },
   },
 
@@ -537,40 +805,85 @@ export const tools: ToolDefinition[] = [
 
 // ── Formatting helpers ───────────────────────────────────────────────────────
 
-function formatProfile(p: GeniProfile): string {
+export function formatProfile(p: GeniProfile): string {
   const lines: string[] = [];
 
-  const displayName = p.display_name ?? p.name ?? ([p.first_name, p.middle_name, p.last_name].filter(Boolean).join(" ") || "Unknown");
+  const displayName =
+    p.display_name ??
+    p.name ??
+    ([p.title, p.first_name, p.middle_name, p.last_name, p.suffix]
+      .filter(Boolean)
+      .join(" ") ||
+      "Unknown");
   lines.push(`**${displayName}**`);
   lines.push(`ID: ${p.id}`);
+  if (p.guid) lines.push(`GUID: ${p.guid}`);
 
+  if (p.title) lines.push(`Title: ${p.title}`);
   if (p.gender) lines.push(`Gender: ${p.gender}`);
   if (p.maiden_name) lines.push(`Maiden name: ${p.maiden_name}`);
   if (p.suffix) lines.push(`Suffix: ${p.suffix}`);
+  if (p.nicknames?.length) lines.push(`Nicknames: ${p.nicknames.join(", ")}`);
   if (p.is_alive !== undefined) lines.push(`Living: ${p.is_alive ? "yes" : "no"}`);
-  if (p.nationalities?.length) lines.push(`Nationalities: ${p.nationalities.join(", ")}`);
+  if (p.public !== undefined) lines.push(`Public: ${p.public ? "yes" : "no"}`);
+  if (p.occupation) lines.push(`Occupation: ${p.occupation}`);
+  if (p.nationalities?.length)
+    lines.push(`Nationalities: ${p.nationalities.join(", ")}`);
 
   const birth = formatEvent(p.birth);
   if (birth) lines.push(`Born: ${birth}`);
 
+  const baptism = formatEvent(p.baptism);
+  if (baptism) lines.push(`Baptized: ${baptism}`);
+
   const death = formatEvent(p.death);
   if (death) lines.push(`Died: ${death}`);
+  if (p.cause_of_death) lines.push(`Cause of death: ${p.cause_of_death}`);
 
   const burial = formatEvent(p.burial);
   if (burial) lines.push(`Buried: ${burial}`);
 
+  const residence = formatLocation(p.current_residence);
+  if (residence !== "unknown") lines.push(`Residence: ${residence}`);
+
   if (p.unions?.length) lines.push(`Family units: ${p.unions.join(", ")}`);
   if (p.big_tree) lines.push(`Big Tree: yes`);
+  if (p.master_profile) lines.push(`Master Profile: yes`);
   if (p.claimed) lines.push(`Claimed: yes`);
+  if (p.locked) lines.push(`Locked (curator): yes`);
+  if (p.merge_pending) lines.push(`Merge pending: yes`);
+  if (p.merged_into) lines.push(`Merged into: ${p.merged_into}`);
+  if (p.managers?.length) lines.push(`Managers: ${p.managers.join(", ")}`);
+  else if (p.manager) lines.push(`Manager: ${p.manager.name} [${p.manager.id}]`);
   if (p.profile_url) lines.push(`Profile URL: ${p.profile_url}`);
   else if (p.url) lines.push(`URL: ${p.url}`);
+  if (p.created_at) lines.push(`Created: ${p.created_at}`);
+  if (p.updated_at) lines.push(`Updated: ${p.updated_at}`);
 
   if (p.about_me) {
     lines.push("");
-    lines.push(`Bio: ${p.about_me.slice(0, 500)}${p.about_me.length > 500 ? "…" : ""}`);
+    lines.push(`Bio:\n${p.about_me}`);
   }
 
   return lines.join("\n");
+}
+
+function formatUnion(union: GeniUnion): string {
+  const lines = [
+    `Union: ${union.id}`,
+    `Status: ${union.status ?? "unknown"}`,
+  ];
+  if (union.partners?.length)
+    lines.push(`Partners: ${union.partners.join(", ")}`);
+  if (union.children?.length)
+    lines.push(`Children: ${union.children.join(", ")}`);
+  if (union.adopted_children?.length)
+    lines.push(`Adopted children: ${union.adopted_children.join(", ")}`);
+  if (union.foster_children?.length)
+    lines.push(`Foster children: ${union.foster_children.join(", ")}`);
+  if (union.marriage) lines.push(formatEvent(union.marriage, "Marriage"));
+  if (union.divorce) lines.push(formatEvent(union.divorce, "Divorce"));
+  return lines.filter(Boolean).join("\n");
 }
 
 function isUnionNode(
@@ -645,12 +958,14 @@ export function formatImmediateFamily(family: GeniImmediateFamily): string {
   const parentIds = new Set<string>();
   const fullSiblingIds = new Set<string>();
   const otherUnions: GeniUnionNode[] = [];
+  const unionSummaries: string[] = [];
 
-  for (const [, union] of unionNodes) {
+  for (const [unionId, union] of unionNodes) {
     const edges = union.edges ?? {};
     const focusEdge = edges[focusId];
 
     if (focusEdge?.rel === "child") {
+      unionSummaries.push(`Parents union: ${unionId}`);
       for (const [memberId, edge] of Object.entries(edges)) {
         if (memberId === focusId) continue;
         if (edge.rel === "partner") {
@@ -663,14 +978,24 @@ export function formatImmediateFamily(family: GeniImmediateFamily): string {
       }
     } else if (focusEdge?.rel === "partner") {
       const partnerGroup = partnerGroupForStatus(union.status);
+      const partnerNames: string[] = [];
       for (const [memberId, edge] of Object.entries(edges)) {
         if (memberId === focusId) continue;
         if (edge.rel === "partner") {
           addMember(partnerGroup, memberId);
+          const pNode = profileNodes.get(memberId);
+          partnerNames.push(
+            pNode?.display_name ?? pNode?.name ?? memberId
+          );
         } else if (edge.rel === "child") {
           addMember("child", memberId, edge.rel_modifier);
         }
       }
+      const statusSuffix = union.status ? ` (${union.status})` : "";
+      const withPart = partnerNames.length
+        ? ` with ${partnerNames.join(" & ")}`
+        : "";
+      unionSummaries.push(`Partner union${withPart}${statusSuffix}: ${unionId}`);
     } else {
       otherUnions.push(union);
     }
@@ -737,11 +1062,103 @@ export function formatImmediateFamily(family: GeniImmediateFamily): string {
     }
   }
 
+  if (unionSummaries.length > 0) {
+    lines.push("**Unions:**");
+    for (const summary of unionSummaries) lines.push(`  • ${summary}`);
+    lines.push("");
+  }
+
   if (!hasAny) {
     lines.push("No immediate family members found.");
   }
 
   return lines.join("\n").trimEnd();
+}
+
+/**
+ * Format Geni's `/ancestors` `{ focus, nodes }` graph grouped by generation.
+ */
+export function formatAncestors(graph: GeniImmediateFamily): string {
+  const focusId = graph.focus.id;
+  const lines: string[] = [
+    `Ancestors of: ${graph.focus.display_name ?? graph.focus.name ?? focusId} [${focusId}]`,
+    "",
+  ];
+
+  const profileNodes = new Map<string, GeniFamilyNode>();
+  const parentsByChild = new Map<string, string[]>();
+
+  for (const [id, node] of Object.entries(graph.nodes ?? {})) {
+    if (isUnionNode(id, node)) {
+      const edges = node.edges ?? {};
+      const partners: string[] = [];
+      const children: string[] = [];
+      for (const [memberId, edge] of Object.entries(edges)) {
+        if (edge.rel === "partner") partners.push(memberId);
+        else if (edge.rel === "child") children.push(memberId);
+      }
+      for (const childId of children) {
+        const list = parentsByChild.get(childId) ?? [];
+        for (const partnerId of partners) {
+          if (!list.includes(partnerId)) list.push(partnerId);
+        }
+        parentsByChild.set(childId, list);
+      }
+    } else {
+      profileNodes.set(id, node);
+    }
+  }
+
+  const visited = new Set<string>([focusId]);
+  let currentLevel = [focusId];
+  let generation = 0;
+
+  while (currentLevel.length > 0) {
+    const nextLevel: string[] = [];
+    for (const childId of currentLevel) {
+      for (const parentId of parentsByChild.get(childId) ?? []) {
+        if (!visited.has(parentId)) {
+          visited.add(parentId);
+          nextLevel.push(parentId);
+        }
+      }
+    }
+    if (nextLevel.length === 0) break;
+    generation++;
+    lines.push(`**Generation ${generation} (${generationLabel(generation)}):**`);
+    for (const ancestorId of nextLevel) {
+      const node = profileNodes.get(ancestorId) ?? { id: ancestorId };
+      lines.push(`  • ${formatFamilyNode(node)}`);
+    }
+    lines.push("");
+    currentLevel = nextLevel;
+  }
+
+  // If the response contained profile nodes without union edges, list them so nothing is lost.
+  const unreached: string[] = [];
+  for (const [id, node] of profileNodes) {
+    if (!visited.has(id)) {
+      unreached.push(formatFamilyNode(node));
+    }
+  }
+  if (unreached.length > 0) {
+    lines.push("**Additional ancestors:**");
+    for (const entry of unreached) lines.push(`  • ${entry}`);
+    lines.push("");
+  }
+
+  if (generation === 0 && unreached.length === 0) {
+    lines.push("No ancestors found.");
+  }
+
+  return lines.join("\n").trimEnd();
+}
+
+function generationLabel(gen: number): string {
+  if (gen === 1) return "Parents";
+  if (gen === 2) return "Grandparents";
+  if (gen === 3) return "Great-grandparents";
+  return `${gen - 2}x Great-grandparents`;
 }
 
 function partnerGroupForStatus(status?: string): string {

@@ -34,10 +34,9 @@ import {
   buildAuthorizationUrl,
   exchangeCodeForTokens,
   refreshAccessToken,
+  getGeniOrigin,
 } from "./oauth.js";
 import type { OAuthConfig } from "./oauth.js";
-
-const GENI_API_BASE = "https://www.geni.com/api";
 
 // TTL for pending authorization sessions (10 minutes)
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -247,7 +246,7 @@ export class GeniOAuthProvider implements OAuthServerProvider {
     let entry = this.verifiedTokens.get(key);
 
     if (!entry || entry.expiresAt <= now) {
-      const res = await fetch(`${GENI_API_BASE}/profile`, {
+      const res = await fetch(`${getGeniOrigin()}/api/profile`, {
         headers: {
           Authorization: `Bearer ${token}`,
           Accept: "application/json",
