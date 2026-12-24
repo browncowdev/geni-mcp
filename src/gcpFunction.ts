@@ -20,6 +20,7 @@ import { createMcpServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { getOAuthConfig } from "./oauth.js";
 import type { TokenStore } from "./oauth.js";
 import { GeniOAuthProvider } from "./geni-oauth-provider.js";
+import { HTML_SECURITY_HEADERS } from "./html.js";
 
 const oauthConfig = (() => {
   try {
@@ -77,7 +78,10 @@ if (oauthConfig) {
     const state = str(req.query["state"]);
     provider!.handleGeniCallback(code, error, state, res).catch((err) => {
       console.error("OAuth callback error:", err);
-      res.status(500).send("<h2>Internal server error</h2>");
+      if (!res.headersSent) {
+        res.set(HTML_SECURITY_HEADERS);
+        res.status(500).send("<h2>Internal server error</h2>");
+      }
     });
   });
 }

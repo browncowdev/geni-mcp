@@ -7,7 +7,7 @@
 //
 // It will:
 //   1. Print the authorization URL
-//   2. Start a local server on port 3000
+//   2. Start a local callback server matching GENI_REDIRECT_URI (default port 3000)
 //   3. Wait for Geni to redirect back with the code and matching state
 //   4. Exchange the code for tokens, persist them, and print env config
 
@@ -20,25 +20,7 @@ import {
   createTokenStore,
   DEFAULT_TOKEN_FILE,
 } from "./oauth.js";
-
-const PORT = Number(process.env.OAUTH_HELPER_PORT ?? 3000);
-
-const HTML_HEADERS = {
-  "Content-Type": "text/html; charset=utf-8",
-  "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
-  "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
-  "Cache-Control": "no-store",
-};
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+import { escapeHtml, HTML_SECURITY_HEADERS } from "./html.js";
 
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);
@@ -46,8 +28,41 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
 }
 
+function resolveCallbackEndpoint(redirectUri: string): {
+  port: number;
+  callbackPath: string;
+} {
+  let parsed: URL;
+  try {
+    parsed = new URL(redirectUri);
+  } catch {
+    throw new Error(`Invalid GENI_REDIRECT_URI: "${redirectUri}"`);
+  }
+
+  const envPortRaw = process.env.OAUTH_HELPER_PORT;
+  let port: number;
+  if (envPortRaw !== undefined) {
+    port = Number(envPortRaw);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(
+        `Invalid OAUTH_HELPER_PORT "${envPortRaw}": expected an integer between 1 and 65535`
+      );
+    }
+  } else if (parsed.port) {
+    port = Number(parsed.port);
+  } else {
+    port = parsed.protocol === "https:" ? 443 : 3000;
+  }
+
+  return {
+    port,
+    callbackPath: parsed.pathname || "/oauth/callback",
+  };
+}
+
 async function main() {
   const config = getOAuthConfig();
+  const { port, callbackPath } = resolveCallbackEndpoint(config.redirectUri);
   // Random state ties the callback to this run to prevent login CSRF.
   const expectedState = crypto.randomBytes(24).toString("hex");
   const authUrl = buildAuthorizationUrl(config, expectedState);
@@ -56,14 +71,14 @@ async function main() {
   console.log("1. Open this URL in your browser to authorize:\n");
   console.log(`   ${authUrl}\n`);
   console.log(
-    `2. Waiting for callback on http://localhost:${PORT}/oauth/callback ...\n`
+    `2. Waiting for callback on http://127.0.0.1:${port}${callbackPath} ...\n`
   );
 
   await new Promise<void>((resolve, reject) => {
     const server = createServer(async (req, res) => {
-      const url = new URL(req.url ?? "/", `http://localhost:${PORT}`);
+      const url = new URL(req.url ?? "/", `http://localhost:${port}`);
 
-      if (!url.pathname.startsWith("/oauth/callback")) {
+      if (url.pathname !== callbackPath) {
         res.writeHead(404);
         res.end("Not found");
         return;
@@ -74,13 +89,13 @@ async function main() {
       const state = url.searchParams.get("state");
 
       if (!state || !safeEqual(state, expectedState)) {
-        res.writeHead(400, HTML_HEADERS);
+        res.writeHead(400, HTML_SECURITY_HEADERS);
         res.end("<h2>Invalid or missing state parameter</h2>");
         return; // keep waiting for the genuine callback
       }
 
       if (error) {
-        res.writeHead(400, HTML_HEADERS);
+        res.writeHead(400, HTML_SECURITY_HEADERS);
         res.end(`<h2>Authorization failed: ${escapeHtml(error)}</h2>`);
         server.close();
         reject(new Error(`OAuth error: ${error}`));
@@ -88,7 +103,7 @@ async function main() {
       }
 
       if (!code) {
-        res.writeHead(400, HTML_HEADERS);
+        res.writeHead(400, HTML_SECURITY_HEADERS);
         res.end("<h2>Missing code parameter</h2>");
         return;
       }
@@ -102,7 +117,7 @@ async function main() {
           tokens.expires_in
         );
 
-        res.writeHead(200, HTML_HEADERS);
+        res.writeHead(200, HTML_SECURITY_HEADERS);
         res.end(
           `<h2>✅ Authorization successful!</h2>` +
             `<p>You can close this window.</p>` +
@@ -126,14 +141,14 @@ async function main() {
         server.close(() => resolve());
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        res.writeHead(500, HTML_HEADERS);
+        res.writeHead(500, HTML_SECURITY_HEADERS);
         res.end(`<h2>Token exchange failed</h2><p>${escapeHtml(msg)}</p>`);
         server.close();
         reject(err);
       }
     });
 
-    server.listen(PORT, "127.0.0.1");
+    server.listen(port, "127.0.0.1");
     server.on("error", reject);
   });
 }

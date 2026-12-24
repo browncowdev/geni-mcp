@@ -104,17 +104,21 @@ export class FileTokenStore implements TokenStore {
     this.accessToken = process.env.GENI_ACCESS_TOKEN;
     this.refreshToken = process.env.GENI_REFRESH_TOKEN;
     try {
-      const saved = JSON.parse(readFileSync(filePath, "utf8")) as StoredTokens;
-      if (typeof saved.access_token === "string") {
-        this.accessToken = saved.access_token;
-      } else if ("access_token" in saved && saved.access_token === undefined) {
-        this.accessToken = undefined;
-      }
-      if (typeof saved.refresh_token === "string") {
-        this.refreshToken = saved.refresh_token;
-      }
-      if (typeof saved.expires_at === "number") {
-        this.expiresAt = saved.expires_at;
+      const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const saved = parsed as StoredTokens;
+        // Once a token file exists, treat it as authoritative so an
+        // invalidated access_token is never resurrected from env vars.
+        this.accessToken =
+          typeof saved.access_token === "string"
+            ? saved.access_token
+            : undefined;
+        this.refreshToken =
+          typeof saved.refresh_token === "string"
+            ? saved.refresh_token
+            : undefined;
+        this.expiresAt =
+          typeof saved.expires_at === "number" ? saved.expires_at : undefined;
       }
     } catch {
       // No file yet or unreadable: fall back to the env seed.

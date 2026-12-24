@@ -164,20 +164,23 @@ export class GeniClient {
     }
 
     let refreshed = false;
-    for (let attempt = 0; ; attempt++) {
+    let rateLimitRetries = 0;
+    while (true) {
       // Send the token in the Authorization header (as Geni recommends) rather
       // than the query string, so it never ends up in proxy or server logs.
       headers["Authorization"] = `Bearer ${await this.getAccessToken()}`;
       await this.acquireRateLimitSlot();
       const res = await fetch(url.toString(), init);
 
-      if (res.status === 429 && attempt < this.max429Retries) {
+      if (res.status === 429 && rateLimitRetries < this.max429Retries) {
         const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+        await res.body?.cancel().catch(() => {});
         // Cap server-supplied Retry-After so a buggy value can't hang the request.
         const waitMs = Math.min(
-          retryAfterMs ?? computeBackoffMs(attempt),
+          retryAfterMs ?? computeBackoffMs(rateLimitRetries),
           MAX_RETRY_WAIT_MS
         );
+        rateLimitRetries++;
         await sleep(waitMs);
         continue;
       }
@@ -192,7 +195,7 @@ export class GeniClient {
       ) {
         refreshed = true;
         this.tokenStore.invalidateAccessToken?.();
-        await res.text();
+        await res.body?.cancel().catch(() => {});
         continue;
       }
 
@@ -571,8 +574,6 @@ function relationshipEndpoint(rel: RelationshipType): string {
       return "add-child";
     case "sibling":
       return "add-sibling";
-    case "half_sibling":
-      return "add-sibling"; // Geni uses the same endpoint; pass relationship type in body
     case "spouse":
       return "add-partner";
   }

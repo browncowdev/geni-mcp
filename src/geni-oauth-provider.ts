@@ -37,6 +37,7 @@ import {
   getGeniOrigin,
 } from "./oauth.js";
 import type { OAuthConfig } from "./oauth.js";
+import { escapeHtml, HTML_SECURITY_HEADERS } from "./html.js";
 
 // TTL for pending authorization sessions (10 minutes)
 const PENDING_TTL_MS = 10 * 60 * 1000;
@@ -108,9 +109,10 @@ export class GeniOAuthProvider implements OAuthServerProvider {
           if (doc.exists) return doc.data() as OAuthClientInformationFull;
 
           // Claude may cache a client_id from a previous registration that was
-          // lost. Auto-register it only with Claude's fixed callback, never a
-          // loopback/wildcard redirect URI.
-          console.warn("Unknown client_id, auto-registering stub client");
+          // lost. Return a fixed-callback stub in memory without writing to
+          // Firestore, so unauthenticated requests with random UUIDs cannot
+          // accumulate unbounded documents in mcp_clients.
+          console.warn("Unknown client_id, returning ephemeral stub client");
           const stub: OAuthClientInformationFull = {
             client_id: clientId,
             client_id_issued_at: Math.floor(Date.now() / 1000),
@@ -119,7 +121,6 @@ export class GeniOAuthProvider implements OAuthServerProvider {
             grant_types: ["authorization_code", "refresh_token"],
             response_types: ["code"],
           };
-          await this.clientsColl.doc(clientId).set(stub);
           return stub;
         } catch (err) {
           console.error("Firestore getClient error:", err);
@@ -362,21 +363,6 @@ export class GeniOAuthProvider implements OAuthServerProvider {
   }
 }
 
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 function setHtmlSecurityHeaders(res: Response): void {
-  res.set({
-    "Content-Type": "text/html; charset=utf-8",
-    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store",
-  });
+  res.set(HTML_SECURITY_HEADERS);
 }

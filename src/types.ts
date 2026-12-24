@@ -253,9 +253,4 @@ export interface GeniApiError {
   status?: number;
 }
 
-export type RelationshipType =
-  | "parent"
-  | "child"
-  | "sibling"
-  | "spouse"
-  | "half_sibling";
+export type RelationshipType = "parent" | "child" | "sibling" | "spouse";

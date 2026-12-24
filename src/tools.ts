@@ -53,41 +53,56 @@ const unionIdSchema = () =>
       "Expected a Geni union ID such as 'union-123456'"
     );
 
-const GeniDateSchema = z.object({
-  year: z.number().int().min(1).max(9999).optional().describe("4-digit year"),
-  month: z.number().int().min(1).max(12).optional().describe("Month (1-12)"),
-  day: z.number().int().min(1).max(31).optional().describe("Day of month"),
-  circa: z.boolean().optional().describe("True if date is approximate"),
-  range: z
-    .enum(["before", "after", "between"])
-    .optional()
-    .describe("Date range qualifier: 'before', 'after', or 'between'"),
-  end_year: z
-    .number()
-    .int()
-    .min(1)
-    .max(9999)
-    .optional()
-    .describe("End year (only valid when range is 'between')"),
-  end_month: z
-    .number()
-    .int()
-    .min(1)
-    .max(12)
-    .optional()
-    .describe("End month 1-12 (only valid when range is 'between')"),
-  end_day: z
-    .number()
-    .int()
-    .min(1)
-    .max(31)
-    .optional()
-    .describe("End day 1-31 (only valid when range is 'between')"),
-  end_circa: z
-    .boolean()
-    .optional()
-    .describe("True if the end date is approximate"),
-});
+const GeniDateSchema = z
+  .object({
+    year: z.number().int().min(1).max(9999).optional().describe("4-digit year"),
+    month: z.number().int().min(1).max(12).optional().describe("Month (1-12)"),
+    day: z.number().int().min(1).max(31).optional().describe("Day of month"),
+    circa: z.boolean().optional().describe("True if date is approximate"),
+    range: z
+      .enum(["before", "after", "between"])
+      .optional()
+      .describe("Date range qualifier: 'before', 'after', or 'between'"),
+    end_year: z
+      .number()
+      .int()
+      .min(1)
+      .max(9999)
+      .optional()
+      .describe("End year (only valid when range is 'between')"),
+    end_month: z
+      .number()
+      .int()
+      .min(1)
+      .max(12)
+      .optional()
+      .describe("End month 1-12 (only valid when range is 'between')"),
+    end_day: z
+      .number()
+      .int()
+      .min(1)
+      .max(31)
+      .optional()
+      .describe("End day 1-31 (only valid when range is 'between')"),
+    end_circa: z
+      .boolean()
+      .optional()
+      .describe("True if the end date is approximate"),
+  })
+  .refine(
+    (d) => {
+      const hasEnd =
+        d.end_year !== undefined ||
+        d.end_month !== undefined ||
+        d.end_day !== undefined ||
+        d.end_circa !== undefined;
+      return !hasEnd || d.range === "between";
+    },
+    {
+      message:
+        "end_year, end_month, end_day, and end_circa require range='between'",
+    }
+  );
 
 const GeniLocationSchema = z.object({
   place_name: shortText()
@@ -200,14 +215,17 @@ function formatEvent(e?: GeniEvent, label?: string): string {
   if (!e) return "";
   const date = formatDate(e.date);
   const loc = formatLocation(e.location);
-  const base =
-    date !== "unknown" && loc !== "unknown"
-      ? `${date} in ${loc}`
-      : date !== "unknown"
-      ? date
-      : loc !== "unknown"
-      ? loc
-      : "";
+  let base = "";
+  if (date !== "unknown" && loc !== "unknown") {
+    base = `${date} in ${loc}`;
+  } else if (date !== "unknown") {
+    base = date;
+  } else if (loc !== "unknown") {
+    base = loc;
+  }
+  if (e.description) {
+    base = base ? `${base} (${e.description})` : e.description;
+  }
   return label && base ? `${label}: ${base}` : base;
 }
 
@@ -325,7 +343,10 @@ export const tools: ToolDefinition[] = [
       "Provide only the fields you want to change — unspecified fields are left untouched.",
     inputSchema: z.object({
       profile_id: profileIdSchema().describe("Geni profile ID to update"),
-      updates: ProfileUpdateSchema.describe("Fields to update"),
+      updates: ProfileUpdateSchema.refine(
+        (u) => Object.keys(u).length > 0,
+        { message: "Provide at least one field to update" }
+      ).describe("Fields to update"),
     }),
     async handler(input, { client }) {
       const { profile_id, updates } = input as {
@@ -499,11 +520,21 @@ export const tools: ToolDefinition[] = [
     description:
       "Update marriage and/or divorce date and place on a Geni union. " +
       "Get the union ID from get_immediate_family or get_profile.",
-    inputSchema: z.object({
-      union_id: unionIdSchema().describe("Geni union ID (e.g. 'union-123456')"),
-      marriage: GeniEventSchema.optional().describe("Marriage date and location"),
-      divorce: GeniEventSchema.optional().describe("Divorce date and location"),
-    }),
+    inputSchema: z
+      .object({
+        union_id: unionIdSchema().describe(
+          "Geni union ID (e.g. 'union-123456')"
+        ),
+        marriage: GeniEventSchema.optional().describe(
+          "Marriage date and location"
+        ),
+        divorce: GeniEventSchema.optional().describe(
+          "Divorce date and location"
+        ),
+      })
+      .refine((v) => v.marriage !== undefined || v.divorce !== undefined, {
+        message: "Provide at least one of 'marriage' or 'divorce'",
+      }),
     async handler(input, { client }) {
       const { union_id, marriage, divorce } = input as {
         union_id: string;
@@ -569,7 +600,7 @@ export const tools: ToolDefinition[] = [
         "The existing profile to add the relation to"
       ),
       relationship: z
-        .enum(["parent", "child", "sibling", "spouse", "half_sibling"])
+        .enum(["parent", "child", "sibling", "spouse"])
         .describe("The relationship of the new person to the existing profile"),
       new_person: NewPersonSchema.describe("Data for the new family member"),
       relationship_modifier: z
@@ -593,12 +624,7 @@ export const tools: ToolDefinition[] = [
         divorce,
       } = input as {
         profile_id: string;
-        relationship:
-          | "parent"
-          | "child"
-          | "sibling"
-          | "spouse"
-          | "half_sibling";
+        relationship: "parent" | "child" | "sibling" | "spouse";
         new_person: z.infer<typeof NewPersonSchema>;
         relationship_modifier?: "adopt" | "foster";
         marriage?: z.infer<typeof GeniEventSchema>;
@@ -823,12 +849,17 @@ export function formatProfile(p: GeniProfile): string {
   if (p.gender) lines.push(`Gender: ${p.gender}`);
   if (p.maiden_name) lines.push(`Maiden name: ${p.maiden_name}`);
   if (p.suffix) lines.push(`Suffix: ${p.suffix}`);
-  if (p.nicknames?.length) lines.push(`Nicknames: ${p.nicknames.join(", ")}`);
+  if (Array.isArray(p.nicknames) && p.nicknames.length) {
+    lines.push(`Nicknames: ${p.nicknames.join(", ")}`);
+  } else if (typeof p.nicknames === "string" && p.nicknames) {
+    lines.push(`Nicknames: ${p.nicknames}`);
+  }
   if (p.is_alive !== undefined) lines.push(`Living: ${p.is_alive ? "yes" : "no"}`);
   if (p.public !== undefined) lines.push(`Public: ${p.public ? "yes" : "no"}`);
   if (p.occupation) lines.push(`Occupation: ${p.occupation}`);
-  if (p.nationalities?.length)
+  if (Array.isArray(p.nationalities) && p.nationalities.length) {
     lines.push(`Nationalities: ${p.nationalities.join(", ")}`);
+  }
 
   const birth = formatEvent(p.birth);
   if (birth) lines.push(`Born: ${birth}`);
@@ -846,15 +877,20 @@ export function formatProfile(p: GeniProfile): string {
   const residence = formatLocation(p.current_residence);
   if (residence !== "unknown") lines.push(`Residence: ${residence}`);
 
-  if (p.unions?.length) lines.push(`Family units: ${p.unions.join(", ")}`);
+  if (Array.isArray(p.unions) && p.unions.length) {
+    lines.push(`Family units: ${p.unions.join(", ")}`);
+  }
   if (p.big_tree) lines.push(`Big Tree: yes`);
   if (p.master_profile) lines.push(`Master Profile: yes`);
   if (p.claimed) lines.push(`Claimed: yes`);
   if (p.locked) lines.push(`Locked (curator): yes`);
   if (p.merge_pending) lines.push(`Merge pending: yes`);
   if (p.merged_into) lines.push(`Merged into: ${p.merged_into}`);
-  if (p.managers?.length) lines.push(`Managers: ${p.managers.join(", ")}`);
-  else if (p.manager) lines.push(`Manager: ${p.manager.name} [${p.manager.id}]`);
+  if (Array.isArray(p.managers) && p.managers.length) {
+    lines.push(`Managers: ${p.managers.join(", ")}`);
+  } else if (p.manager) {
+    lines.push(`Manager: ${p.manager.name} [${p.manager.id}]`);
+  }
   if (p.profile_url) lines.push(`Profile URL: ${p.profile_url}`);
   else if (p.url) lines.push(`URL: ${p.url}`);
   if (p.created_at) lines.push(`Created: ${p.created_at}`);
@@ -907,7 +943,10 @@ function isUnionNode(
  *   - Other union sharing a parent   -> its children (not full siblings) are half-siblings
  */
 export function formatImmediateFamily(family: GeniImmediateFamily): string {
-  const focusId = family.focus.id;
+  const focusId = family.focus?.id;
+  if (!focusId) {
+    return "No immediate family data returned by Geni.";
+  }
   const lines: string[] = [
     `Immediate family of: ${family.focus.display_name ?? family.focus.name ?? focusId}`,
     "",
@@ -1079,7 +1118,10 @@ export function formatImmediateFamily(family: GeniImmediateFamily): string {
  * Format Geni's `/ancestors` `{ focus, nodes }` graph grouped by generation.
  */
 export function formatAncestors(graph: GeniImmediateFamily): string {
-  const focusId = graph.focus.id;
+  const focusId = graph.focus?.id;
+  if (!focusId) {
+    return "No ancestor data returned by Geni.";
+  }
   const lines: string[] = [
     `Ancestors of: ${graph.focus.display_name ?? graph.focus.name ?? focusId} [${focusId}]`,
     "",

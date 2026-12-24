@@ -203,6 +203,7 @@ src/
   oauth.ts                # OAuth 2.0 helpers and persistent FileTokenStore
   geni-oauth-provider.ts  # MCP OAuth server backed by Geni (HTTP mode)
   oauth-helper.ts         # One-off local OAuth helper (npm run auth)
+  html.ts                 # Shared HTML escaping & security headers
   types.ts                # TypeScript types for Geni API
 test/
   geni-mcp.test.ts        # Unit and MCP integration tests

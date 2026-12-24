@@ -55,7 +55,11 @@ describe("formatDate and formatProfile", () => {
       cause_of_death: "Pneumonia",
       public: true,
       master_profile: true,
-      baptism: { date: { year: 1847, month: 4, day: 1 }, location: { city: "Berlin" } },
+      baptism: {
+        date: { year: 1847, month: 4, day: 1 },
+        location: { city: "Berlin" },
+        description: "St. Nikolai parish",
+      },
       about_me: longBio,
     };
 
@@ -65,9 +69,15 @@ describe("formatDate and formatProfile", () => {
     assert.match(out, /Nicknames: Hans, Johnny/);
     assert.match(out, /Occupation: Physician/);
     assert.match(out, /Cause of death: Pneumonia/);
-    assert.match(out, /Baptized: 1\/4\/1847 in Berlin/);
+    assert.match(out, /Baptized: 1\/4\/1847 in Berlin \(St\. Nikolai parish\)/);
     assert.match(out, /Public: yes/);
     assert.match(out, /Master Profile: yes/);
+  });
+
+  it("handles missing focus in family/ancestor graphs without throwing", () => {
+    const empty = { focus: undefined, nodes: {} } as unknown as GeniImmediateFamily;
+    assert.match(formatImmediateFamily(empty), /No immediate family data/);
+    assert.match(formatAncestors(empty), /No ancestor data/);
   });
 });
 
@@ -242,6 +252,13 @@ describe("TokenStore", () => {
     const store3 = new FileTokenStore(tokenPath);
     assert.equal(store3.getAccessToken(), undefined);
     assert.equal(store3.getRefreshToken(), "ref-1");
+
+    // Even when GENI_ACCESS_TOKEN is set in env, an existing token file whose
+    // access_token was invalidated must not resurrect the stale env token.
+    process.env.GENI_ACCESS_TOKEN = "stale-env-token";
+    const store4 = new FileTokenStore(tokenPath);
+    assert.equal(store4.getAccessToken(), undefined);
+    assert.equal(store4.getRefreshToken(), "ref-1");
   });
 
   it("uses EnvTokenStore when GENI_TOKEN_FILE is empty string", () => {
@@ -423,6 +440,53 @@ describe("GeniClient helpers, sandbox, mutations, and 401 refresh", () => {
     assert.ok(!apiCalls[0]?.url.includes("access_token="));
     assert.ok(!apiCalls[1]?.url.includes("access_token="));
   });
+
+  it("preserves full 429 retry budget after a 401 refresh", async () => {
+    delete process.env.GENI_SANDBOX;
+    const origMax = process.env.GENI_MAX_429_RETRIES;
+    process.env.GENI_MAX_429_RETRIES = "1";
+    try {
+      const store = new EnvTokenStore();
+      store.setTokens("stale-token", "refresh-1");
+      let apiAttempts = 0;
+
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+            ? input.toString()
+            : input.url;
+        if (url.includes("/oauth/token")) {
+          return new Response(
+            JSON.stringify({ access_token: "fresh-token", token_type: "Bearer" }),
+            { status: 200 }
+          );
+        }
+        apiAttempts++;
+        if (apiAttempts === 1) return new Response("unauthorized", { status: 401 });
+        if (apiAttempts === 2) {
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "0" },
+          });
+        }
+        return new Response(JSON.stringify({ id: "profile-7" }), { status: 200 });
+      }) as typeof fetch;
+
+      const client = new GeniClient(store, {
+        clientId: "cid",
+        clientSecret: "csec",
+        redirectUri: "http://localhost:3000/oauth/callback",
+      });
+      const profile = await client.getMyProfile();
+      assert.equal(profile.id, "profile-7");
+      assert.equal(apiAttempts, 3);
+    } finally {
+      if (origMax === undefined) delete process.env.GENI_MAX_429_RETRIES;
+      else process.env.GENI_MAX_429_RETRIES = origMax;
+    }
+  });
 });
 
 describe("MCP server tool exposure and validation", () => {
@@ -482,6 +546,37 @@ describe("MCP server tool exposure and validation", () => {
       arguments: { profile_id: "bad/id" },
     });
     assert.equal(badDelete.isError, true);
+
+    const halfSibling = await client.callTool({
+      name: "add_relation",
+      arguments: {
+        profile_id: "profile-1",
+        relationship: "half_sibling",
+        new_person: { first_name: "Alex" },
+      },
+    });
+    assert.equal(halfSibling.isError, true);
+
+    const emptyUpdate = await client.callTool({
+      name: "update_profile",
+      arguments: { profile_id: "profile-1", updates: {} },
+    });
+    assert.equal(emptyUpdate.isError, true);
+
+    const emptyUnionUpdate = await client.callTool({
+      name: "update_union",
+      arguments: { union_id: "union-1" },
+    });
+    assert.equal(emptyUnionUpdate.isError, true);
+
+    const invalidDateRange = await client.callTool({
+      name: "update_profile",
+      arguments: {
+        profile_id: "profile-1",
+        updates: { birth: { date: { year: 1850, end_year: 1860 } } },
+      },
+    });
+    assert.equal(invalidDateRange.isError, true);
 
     await client.close();
     await server.close();
