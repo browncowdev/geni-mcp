@@ -130,6 +130,8 @@ export interface GeniFamilyNode {
   is_alive?: boolean;
   relationship?: string;
   profile_url?: string;
+  /** Links back to this profile's unions, keyed by union ID. */
+  edges?: Record<string, GeniFamilyEdge>;
 }
 
 export interface GeniFamilyEdge {

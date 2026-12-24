@@ -75,6 +75,24 @@ const SUMMARY_PROFILE_FIELDS = [
   "url",
 ].join(",");
 
+// Fields for `{ focus, nodes }` family graphs, covering both profile and union
+// nodes. By default Geni omits full names, dates and places from these graphs.
+const FAMILY_GRAPH_FIELDS = [
+  "id",
+  "name",
+  "display_name",
+  "first_name",
+  "last_name",
+  "gender",
+  "is_alive",
+  "birth",
+  "death",
+  "edges",
+  "status",
+  "marriage",
+  "divorce",
+].join(",");
+
 export class GeniClient {
   // Coalesces concurrent refresh attempts so only one HTTP call is made.
   private refreshPromise: Promise<string> | null = null;
@@ -305,7 +323,8 @@ export class GeniClient {
     const id = normalizeProfileId(profileId);
     return this.request<GeniImmediateFamily>(
       "GET",
-      `/${id}/immediate-family`
+      `/${id}/immediate-family`,
+      { fields: FAMILY_GRAPH_FIELDS }
     );
   }
 
@@ -315,7 +334,7 @@ export class GeniClient {
     generations?: number
   ): Promise<GeniImmediateFamily> {
     const id = normalizeProfileId(profileId);
-    const params: Record<string, string> = {};
+    const params: Record<string, string> = { fields: FAMILY_GRAPH_FIELDS };
     if (generations !== undefined) {
       params["generations"] = String(generations);
     }

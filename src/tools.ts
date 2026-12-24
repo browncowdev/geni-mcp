@@ -902,14 +902,12 @@ function formatUnion(union: GeniUnion): string {
   return lines.filter(Boolean).join("\n");
 }
 
+/** Profile nodes carry `edges` too (back to their unions), so only the ID tells. */
 function isUnionNode(
   id: string,
   node: GeniFamilyNode | GeniUnionNode
 ): node is GeniUnionNode {
-  return (
-    id.startsWith("union-") ||
-    ("edges" in node && typeof node.edges === "object" && node.edges !== null)
-  );
+  return id.startsWith("union-");
 }
 
 /**
@@ -1001,9 +999,8 @@ export function formatImmediateFamily(family: GeniImmediateFamily): string {
         if (memberId === focusId) continue;
         if (edge.rel === "partner") {
           addMember(partnerGroup, memberId);
-          const pNode = profileNodes.get(memberId);
           partnerNames.push(
-            pNode?.display_name ?? pNode?.name ?? memberId
+            familyNodeName(profileNodes.get(memberId)) ?? memberId
           );
         } else if (edge.rel === "child") {
           addMember("child", memberId, edge.rel_modifier);
@@ -1195,8 +1192,17 @@ function partnerGroupForStatus(status?: string): string {
   }
 }
 
+function familyNodeName(node?: GeniFamilyNode): string | undefined {
+  return (
+    node?.display_name ||
+    node?.name ||
+    [node?.first_name, node?.last_name].filter(Boolean).join(" ") ||
+    undefined
+  );
+}
+
 function formatFamilyNode(node: GeniFamilyNode): string {
-  const name = node.display_name ?? node.name ?? ([node.first_name, node.last_name].filter(Boolean).join(" ") || "Unknown");
+  const name = familyNodeName(node) ?? "Unknown";
   const born = formatDate(node.birth?.date);
   const died = formatDate(node.death?.date);
   const life =

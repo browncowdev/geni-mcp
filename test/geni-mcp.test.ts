@@ -633,3 +633,96 @@ describe("buildAuthorizationUrl", () => {
     assert.equal(build(uri).get("redirect_uri"), uri);
   });
 });
+
+describe("family graphs whose profile nodes carry edges (live Geni shape)", () => {
+  // Fictional people; the structure mirrors a real /immediate-family response.
+  const graph = {
+    focus: { id: "profile-1", name: "Ann Example" },
+    nodes: {
+      "profile-1": {
+        id: "profile-1",
+        name: "Ann Example",
+        edges: { "union-1": { rel: "partner" }, "union-2": { rel: "child" } },
+      },
+      "profile-2": {
+        id: "profile-2",
+        first_name: "Bob",
+        last_name: "Sample",
+        edges: { "union-1": { rel: "partner" } },
+      },
+      "profile-3": {
+        id: "profile-3",
+        name: "Cat Sample",
+        birth: { date: { year: 1990 } },
+        edges: { "union-1": { rel: "child" } },
+      },
+      "profile-4": {
+        id: "profile-4",
+        name: "Dan Example",
+        edges: {
+          "union-2": { rel: "partner" },
+          // Unions outside the response, as Geni returns for parents.
+          "union-9": { rel: "child", rel_modifier: "adopt" },
+        },
+      },
+      "union-1": {
+        url: "u",
+        status: "spouse",
+        edges: {
+          "profile-1": { rel: "partner" },
+          "profile-2": { rel: "partner" },
+          "profile-3": { rel: "child" },
+        },
+      },
+      "union-2": {
+        url: "u",
+        status: "ex_spouse",
+        edges: {
+          "profile-4": { rel: "partner" },
+          "profile-1": { rel: "child" },
+        },
+      },
+    },
+  } as unknown as GeniImmediateFamily;
+
+  it("names relatives in formatImmediateFamily", () => {
+    const out = formatImmediateFamily(graph);
+    assert.doesNotMatch(out, /Unknown|Other relative/);
+    assert.match(out, /\*\*Parent:\*\*\n  • Dan Example \[profile-4\]/);
+    assert.match(out, /\*\*Spouse:\*\*\n  • Bob Sample \[profile-2\]/);
+    assert.match(out, /\*\*Child:\*\*\n  • Cat Sample \(b\. 1990\) \[profile-3\]/);
+    assert.match(out, /Partner union with Bob Sample \(spouse\): union-1/);
+  });
+
+  it("names relatives in formatAncestors", () => {
+    const out = formatAncestors(graph);
+    assert.doesNotMatch(out, /Unknown/);
+    assert.match(out, /Generation 1 \(Parents\):\*\*\n  • Dan Example \[profile-4\]/);
+  });
+
+  it("requests names, dates and edges for both graph endpoints", async () => {
+    const originalFetch = globalThis.fetch;
+    const urls: URL[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      urls.push(new URL(new Request(input).url));
+      return new Response(JSON.stringify(graph), { status: 200 });
+    }) as typeof fetch;
+    try {
+      const store = new EnvTokenStore();
+      store.setTokens("token");
+      const client = new GeniClient(store, null);
+      await client.getImmediateFamily("1");
+      await client.getAncestors("1", 3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    assert.equal(urls.length, 2);
+    for (const url of urls) {
+      const fields = url.searchParams.get("fields")?.split(",") ?? [];
+      for (const f of ["name", "birth", "death", "edges", "status"]) {
+        assert.ok(fields.includes(f), `${url.pathname} should request ${f}`);
+      }
+    }
+    assert.equal(urls[1]?.searchParams.get("generations"), "3");
+  });
+});
